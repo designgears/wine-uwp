@@ -15323,3 +15323,11 @@ device token to MSA, so MSA never associates this prefix's Store device with the
 DeviceDAToken - either by the web `ppsecure/post.srf` sign-in presenting our device token (as Windows does; needs the
 account password/2FA, which device-code avoids), or by finding an RST2 that associates an existing user RPS with the
 device. Everything downstream (title/authenticate with `d=<ticket>`, xsts, titlestorage) is captured and ready.
+
+## 2026-11-20 (cont.): the broker request format matched; error moves to Authentication Failure
+
+Matched `windev_broker_ticket`'s AuthInfo to the capture exactly: `<ps:PackageSID>` (capital), `InlineUX` = `Silent`,
+the SID right after `IsAdmin`, and no `SSOFlags`/`LicenseSignatureKeyVersion`. The server error then moved from
+`0x8004883a` "Invalid Request" to **`0x8004883c` "Authentication Failure" (internal `0x80049d5e`)** - the request is
+now well-formed and the server evaluates the credential, which carries a device but no user. So the format is right;
+the one missing thing is the device-associated user credential (DeviceDAToken). Next: the association.
