@@ -15254,3 +15254,21 @@ usual `vector.c`. WhatsApp calls it once now and reads the adapters.
   `service::user.auth.xboxlive.com::MBI_SSL` and with `XboxLive.signin offline_access`. So no Minecraft-style title
   binding (`WINE_UWP_XBOX_TITLE_APP`) for Solitaire; with the package-SID dead end of 10-27 there is no known route to a
   token with its title. Cancel dismisses the popup and the game plays.
+
+## 2026-11-20: Solitaire's title token - SISU derives the title from the token's client, not the AppId (the route is closed)
+
+Research for option 2 (how Windows issues a token bound to Solitaire's own title 85494077). Added a temporary probe
+`xbl_titlesisu_probe` that signs in (primary MBI ticket in `account.msa_token`, obtained with the Xbox app client's
+refresh token) and calls `xbl_sisu_authorize_app` with an arbitrary `AppId`:
+
+- `titlesisu 00000000440c1a11` (Solitaire's embedded MSA client, default Android device): **HTTP 200, but
+  `title_tid=328178078`** - the Xbox app's title, not Solitaire's. SISU **ignores the `AppId` field** and derives the
+  title from the title descriptor baked into the `AccessToken`, which follows the MSA client that minted the ticket
+  (the Xbox app). `ensure_title_identity`'s `msa_refresh_for_client(msa_app, ...)` is therefore load-bearing: a title
+  token for 85494077 needs an `AccessToken` from Solitaire's own client.
+- `titlesisu 00000000440c1a11 Win32`: **HTTP 401** (the Xbox app client needs an Android device for SISU).
+
+So the chain is: Solitaire title token <- AccessToken minted by `00000000440c1a11` <- a refresh token for that client
+<- interactive consent, which Microsoft refuses ("first party application ... users are not permitted to consent").
+Same wall as Gears (10-27) and the package-SID dead end. The only non-blocked routes left are the full WAM/package
+-identity ticket broker (large, undocumented) or playing signed-out. Probe reverted; winexboxauth rebuilt clean.
