@@ -15342,3 +15342,14 @@ the interactive credential flow does. So the device-associated token needs eithe
 flow in Wine (presenting our device token; password/2FA), or a captured silent re-auth to confirm a refresh-token
 association path exists. `windev_broker_ticket` is correct and format-verified against the live server up to the
 Authentication Failure; it is ready the moment a DeviceDAToken is available.
+
+## 2026-11-20 (cont.): option 1 is Microsoft's interactive InlineLogin web flow with device-cookie binding
+
+Mapped the captured association (`_0004`.._0009`): `ppsecure/InlineLogin.srf` (gets PPFT) -> `GetCredentialType.srf`
+-> `ppsecure/post.srf` (password: fields login/passwd/PPFT/canary/ctx/ps/psRNGC*, OParams cookie) -> `ppsecure/post.srf`
+(2FA otc) -> DAToken (`urn:liveid:device`, `MsaArtifacts`) in the response. The device is bound via cookies (MSPOK etc.)
+set by the device RST2 calls that run alongside; the whole thing is Windows' embedded-WebView sign-in. Our Wine device
+token is already accepted by MSA (licensing works), so only the user association is missing. Reimplementing the form
+flow is large and fragile (opaque PPFT/canary/OParams, anti-automation); the robust path, matching Windows, is to drive
+the real InlineLogin page in a browser / our webview2host and harvest the DAToken from the postback, then cache it and
+feed it to `windev_broker_ticket`. This is a substantial build, tracked as the next step for Solitaire cloud sync.
