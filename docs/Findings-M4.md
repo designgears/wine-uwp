@@ -15353,3 +15353,21 @@ token is already accepted by MSA (licensing works), so only the user association
 flow is large and fragile (opaque PPFT/canary/OParams, anti-automation); the robust path, matching Windows, is to drive
 the real InlineLogin page in a browser / our webview2host and harvest the DAToken from the postback, then cache it and
 feed it to `windev_broker_ticket`. This is a substantial build, tracked as the next step for Solitaire cloud sync.
+
+## 2026-11-20 (cont.): sign-in step 1 built; the DAToken signing-key derivation is the open crux
+
+Built increment 1 of the interactive sign-in (committed): an opt-in WinHTTP cookie jar + `inline_login_begin`
+(`InlineLogin.srf` with the WebView UA, PPFT from the `sFT` JS var), tested live - the real login page returns and
+PPFT is extracted. GetCredentialType body keys captured (username, uaid, flowToken, the is* flags). The 2FA
+`post.srf` response delivers the DAToken as a **single encrypted blob** - one `<EncryptedData><CipherValue>M.C..._D.
+MsaArtifacts...` with KeyName `http://Passport.NET/STS`, and **no `BinarySecret`/proof token** alongside it.
+
+But the captured TOKEN_BROKER request signs with `<wssc:DerivedKeyToken ... SP800108_CTR_HMAC_SHA256_DOUBLEDERIVED>`
+whose `<wsse:Reference URI="#DeviceDAToken">` derives the signing key **from the DAToken** - and we have no secret for
+it. So the signing secret must be the device's own (our `windev.sts_secret` from device/authenticate), i.e. the
+DAToken must be bound to *our* registered device, and the broker request references that DAToken while signing with the
+device key. The capture does not show how the web flow binds the DAToken to a specific device (our device is not
+presented in the InlineLogin GET; the VM's browser carried OS device cookies we don't have). Resolving this - whether
+to present our device token/cookie into the web flow so the DAToken binds to it, and the exact derivation - needs one
+more targeted capture (a silent broker re-auth) or careful experimentation, not the user's live password spent on a
+guess. Everything up to this point is built and committed; this is the single remaining unknown.
