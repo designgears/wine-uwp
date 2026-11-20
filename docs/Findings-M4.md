@@ -15272,3 +15272,33 @@ So the chain is: Solitaire title token <- AccessToken minted by `00000000440c1a1
 <- interactive consent, which Microsoft refuses ("first party application ... users are not permitted to consent").
 Same wall as Gears (10-27) and the package-SID dead end. The only non-blocked routes left are the full WAM/package
 -identity ticket broker (large, undocumented) or playing signed-out. Probe reverted; winexboxauth rebuilt clean.
+
+## 2026-11-20: How Windows mints a UWP title token (captured) - the title binds via the package SID, no consent
+
+Captured the real flow on Windows 11 in the omarchy dockur VM (Microsoft Solitaire Collection 4.24, signed in as
+DesignGears1342), via an in-container mitmproxy on the VM's gateway (172.30.0.1:8888) with its CA trusted in the guest
+(host-firewall blocks guest->host, so mitmdump runs inside the Debian container and writes flows to /shared). The title
+storage calls that 403 in Wine **succeed** here, and the chain is:
+
+1. **RST2 TOKEN_BROKER** `POST login.live.com/RST2.srf` (UA `MSAWindows/55`), WS-Trust, signed with the device STS
+   token + SP800-108 derived-key HMAC (exactly our `windevice.c` `windev_exchange` machinery):
+   - `<ps:HostingApp>{83928489-55ae-4c23-94ec-03a106b80ba2}` (the Xbox token broker's hosting app, same for every title),
+   - `<wsp:AppliesTo>` address `scope=service::user.auth.xboxlive.com::MBI_SSL`, `<wsp:PolicyReference URI="TOKEN_BROKER">`,
+   - **`<ps:PackageSID>S-1-15-2-...`** - the calling app's package SID. **This is the only field that differs between
+     titles** (diffed two otherwise byte-identical RST2 bodies: Solitaire's SID ->tid 85494077, another app's SID ->
+     643904779). The response RSTR is AES-256-CBC encrypted to the device's derived EncKey; decrypting it client-side
+     gives the user ticket. So the `d=` ticket never appears in cleartext on the wire.
+2. **title/authenticate** `POST title.auth.xboxlive.com/title/authenticate` (UA `XblAuthManager`, `signature` header):
+   `{"RelyingParty":"http://auth.xboxlive.com","TokenType":"JWT","Properties":{"AuthMethod":"RPS","DeviceToken":"<windows
+   device token>","RpsTicket":"d=<JWE from step 1>","SiteName":"user.auth.xboxlive.com"}}` -> `{"DisplayClaims":{"xti":
+   {"tid":"85494077"}}}`. **The RpsTicket is `d=`-prefixed, not `t=`** - our `xbl_title_token` sends `t=<oauth MBI
+   ticket>` and gets 403 because a `t=` ticket carries no package/title binding. The title rides in the `d=` ticket,
+   which the package SID bound in step 1.
+3. **xsts/authorize** with user token + the title token + device token -> XSTS carrying the title claim.
+4. **titlestorage.xboxlive.com** then returns the cloud data (no 121003).
+
+So the whole thing needs **no per-app consent and no app client id**: the title comes from the package SID, which is
+computed from the package family name. The remaining work for Wine is the device-bound user artifact that the
+TOKEN_BROKER RST2 carries (the `M.C..._SN1.0.D.MsaArtifacts...` blob, encrypted to `http://Passport.NET/STS`) and
+decrypting the RSTR - the device/user association established at interactive sign-in. Captured flows are in the VM's
+Shared folder (`mitm-flows/`); the `d=`/`t=` 403 note in the 10-27 Gears finding was this - we had `t=`, needed `d=`.
