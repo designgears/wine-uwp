@@ -643,6 +643,22 @@ int WINAPI XboxAuthSelfTest( const char *what, const char *arg )
         free( x );
         return 0;
     }
+    if (!strcmp( what, "brokerticket" ) && arg)
+    {
+        char *t = NULL;
+        HRESULT hr = windev_broker_ticket( arg, &t );
+        printf( "broker ticket for %s -> %#lx, %u chars\n", arg, hr, t ? (unsigned)strlen( t ) : 0 );
+        str_wipe_free( t );
+        return SUCCEEDED(hr) ? 0 : 1;
+    }
+    if (!strcmp( what, "inlinelogin" ) && arg)
+    {
+        char *ppft = NULL;
+        HRESULT hr = inline_login_begin( arg, &ppft );
+        printf( "inline-login begin for %s -> %#lx, PPFT %u chars\n", arg, hr, ppft ? (unsigned)strlen( ppft ) : 0 );
+        str_wipe_free( ppft );
+        return SUCCEEDED(hr) ? 0 : 1;
+    }
     if (!strcmp( what, "status" ))
     {
         /* machine-readable, for the manager: the account, then each title client with a refresh token */

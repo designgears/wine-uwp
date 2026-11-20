@@ -327,6 +327,63 @@ static BOOL WINAPI open_session( INIT_ONCE *once, void *param, void **context )
     return TRUE;
 }
 
+/* An opt-in cookie jar for the multi-step interactive MSA sign-in (login.live.com sets MSPOK et al. across
+ * InlineLogin/GetCredentialType/post.srf, and WinHTTP does not carry cookies between separate requests). Off by
+ * default so the token requests are unaffected; cookie_jar(TRUE) starts a fresh jar for a sign-in flow. */
+static struct { char *name, *value; } jar_cookies[64];
+static unsigned jar_count;
+static BOOL jar_on;
+
+void cookie_jar( BOOL on )
+{
+    unsigned i;
+    for (i = 0; i < jar_count; i++) { free( jar_cookies[i].name ); free( jar_cookies[i].value ); }
+    jar_count = 0;
+    jar_on = on;
+}
+
+static void jar_set( const char *name, const char *value )
+{
+    unsigned i;
+    for (i = 0; i < jar_count; i++)
+        if (!strcmp( jar_cookies[i].name, name ))
+        {
+            free( jar_cookies[i].value );
+            jar_cookies[i].value = str_dup( value );
+            return;
+        }
+    if (jar_count >= ARRAY_SIZE(jar_cookies)) return;
+    jar_cookies[jar_count].name = str_dup( name );
+    jar_cookies[jar_count].value = str_dup( value );
+    jar_count++;
+}
+
+/* parse "name=value; Path=...; ..." and keep name=value */
+static void jar_take( const WCHAR *set_cookie )
+{
+    char *s = narrow( set_cookie, wcslen( set_cookie ) ), *semi, *eq;
+    if (!s) return;
+    if ((semi = strchr( s, ';' ))) *semi = 0;
+    while (*s == ' ') s++;
+    if ((eq = strchr( s, '=' )))
+    {
+        *eq = 0;
+        if (*s) jar_set( s, eq + 1 );
+    }
+    free( s );
+}
+
+/* "name=value; name2=value2" for the Cookie request header */
+static char *jar_header( void )
+{
+    struct buf b = {0};
+    unsigned i;
+    if (!jar_count) return NULL;
+    for (i = 0; i < jar_count; i++)
+        buf_printf( &b, "%s%s=%s", i ? "; " : "", jar_cookies[i].name, jar_cookies[i].value );
+    return b.p;
+}
+
 /* Returns the HTTP status, or 0 if the request did not complete. */
 DWORD http_request( const WCHAR *method, const char *url, const char *headers, const void *body, size_t body_len,
                     struct buf *response )
@@ -356,7 +413,16 @@ DWORD http_request( const WCHAR *method, const char *url, const char *headers, c
         memcpy( object + wcslen( path ), uc.lpszExtraInfo, uc.dwExtraInfoLength * sizeof(WCHAR) );
         object[len - 1] = 0;
     }
-    if (headers && *headers) whdrs = widen( headers );
+    if (jar_on)
+    {
+        char *jarhdr = jar_header();
+        char *all = strf( "%s%s%s%s", headers ? headers : "", jarhdr ? "Cookie: " : "", jarhdr ? jarhdr : "",
+                          jarhdr ? "\r\n" : "" );
+        whdrs = widen( all );
+        free( all );
+        free( jarhdr );
+    }
+    else if (headers && *headers) whdrs = widen( headers );
 
     if (!session) goto done;
     if (!(connect = WinHttpConnect( session, host, uc.nPort, 0 ))) goto done;
@@ -370,6 +436,17 @@ DWORD http_request( const WCHAR *method, const char *url, const char *headers, c
     if (!WinHttpReceiveResponse( request, NULL )) goto done;
     if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &size, NULL ))
         status = 0;
+    if (jar_on)
+    {
+        DWORD idx = 0, guard = 0;
+        while (guard++ < 64)
+        {
+            WCHAR cbuf[4096];
+            DWORD clen = sizeof(cbuf);
+            if (!WinHttpQueryHeaders( request, WINHTTP_QUERY_SET_COOKIE, NULL, cbuf, &clen, &idx )) break;
+            jar_take( cbuf );
+        }
+    }
     for (;;)
     {
         DWORD avail = 0, read = 0;

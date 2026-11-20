@@ -100,6 +100,7 @@ void hdr_add( struct buf *headers, const char *fmt, ... );
 
 /* ---- HTTP ---- */
 
+void cookie_jar( BOOL on );
 DWORD http_request( const WCHAR *method, const char *url, const char *headers, const void *body, size_t body_len,
                     struct buf *response );
 DWORD http_form( const char *url, const char *form, struct buf *response );
@@ -236,6 +237,8 @@ HRESULT windev_ready( void );
 BOOL windev_registered( void );
 HRESULT windev_device_ticket( char **ticket );
 HRESULT windev_service_ticket( const char *scope, const char *policy, char **ticket );
+HRESULT windev_broker_ticket( const char *package_sid, char **ticket );
+HRESULT inline_login_begin( const char *package_sid, char **ppft );
 HRESULT content_keys( const char *content_id, const char *market, struct content_key **keys, unsigned *count,
                       char **package_full_name );
 void licence_error_text( char *out, UINT32 size );

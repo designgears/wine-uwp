@@ -44,6 +44,8 @@
 WINE_DEFAULT_DEBUG_CHANNEL(xboxauth);
 
 #define MSA_UA "User-Agent: MSAWindows/55 (OS 10.0.26100.0.0 ge_release; IDK 10.0.26100.5074 ge_release; Cfg 16.000.29325.00; Test 0)"
+/* The embedded-WebView UA the interactive sign-in page is served to. */
+#define MSA_WEBVIEW_UA "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; MSAppHost/3.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.26200\r\n"
 
 #define NS_S     "http://www.w3.org/2003/05/soap-envelope"
 #define NS_PS    "http://schemas.microsoft.com/Passport/SoapServices/PPCRL"
@@ -746,16 +748,22 @@ static void iso_time( ULONGLONG t, char out[32] )
 
 /* Every element that is signed is written here exactly as exclusive c14n renders it on its own: no whitespace,
  * start and end tags, its namespace declarations on it, attributes in order. So its bytes are its digest input. */
-static char *rst_auth_info( const char *hosting_app, BOOL sso_restricted, BOOL key_version )
+static char *rst_auth_info( const char *hosting_app, BOOL sso_restricted, BOOL key_version, const char *package_sid )
 {
-    return strf( "<ps:AuthInfo xmlns:ps=\"" NS_PS "\" Id=\"PPAuthInfo\">%s"
+    /* A package-bound broker request (PackageSID) matches the captured Windows token-broker AuthInfo: InlineUX Silent,
+     * the SID right after IsAdmin, and no SSOFlags/LicenseSignatureKeyVersion. */
+    const char *inline_ux = package_sid && *package_sid ? "Silent" : "TokenBroker";
+    char *sid = package_sid && *package_sid ? strf( "<ps:PackageSID>%s</ps:PackageSID>", package_sid ) : str_dup( "" );
+    char *r = strf( "<ps:AuthInfo xmlns:ps=\"" NS_PS "\" Id=\"PPAuthInfo\">%s"
                  "<ps:HostingApp>%s</ps:HostingApp><ps:BinaryVersion>55</ps:BinaryVersion><ps:UIVersion>1</ps:UIVersion>"
-                 "<ps:InlineUX>TokenBroker</ps:InlineUX><ps:IsAdmin>1</ps:IsAdmin><ps:Cookies></ps:Cookies>"
+                 "<ps:InlineUX>%s</ps:InlineUX><ps:IsAdmin>1</ps:IsAdmin>%s<ps:Cookies></ps:Cookies>"
                  "<ps:RequestParams>AQAAAAIAAABsYwQAAAAxMDMz</ps:RequestParams>"
                  "<ps:WindowsClientString>b4d/QB7Zy5pjUAY9ByQ1echTyTITx6ZCErOEztuIVtw=</ps:WindowsClientString>%s"
                  "<ps:ClientCapabilities>1</ps:ClientCapabilities></ps:AuthInfo>",
-                 sso_restricted ? "<ps:SSOFlags>SsoRestr</ps:SSOFlags>" : "", hosting_app,
+                 sso_restricted ? "<ps:SSOFlags>SsoRestr</ps:SSOFlags>" : "", hosting_app, inline_ux, sid,
                  key_version ? "<ps:LicenseSignatureKeyVersion>2</ps:LicenseSignatureKeyVersion>" : "" );
+    free( sid );
+    return r;
 }
 
 static char *rst_timestamp( ULONGLONG now )
@@ -914,7 +922,7 @@ static HRESULT windev_authenticate( void )
         TRACE( "windev: no usable sign state in the device licence\n" );
         return E_FAIL;
     }
-    ai = rst_auth_info( "{DF60E2DF-88AD-4526-AE21-83D130EF0F68}", FALSE, TRUE );
+    ai = rst_auth_info( "{DF60E2DF-88AD-4526-AE21-83D130EF0F68}", FALSE, TRUE, NULL );
     ts = rst_timestamp( now );
     rst = rst_request( "http://Passport.NET/tb", "" );
     si = signed_info( "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256", rst, ts, ai );
@@ -971,7 +979,7 @@ done:
 }
 
 /* An RST2 request with the device STS token, HMAC-signed: a token for another scope. */
-static HRESULT windev_exchange( const char *hosting_app, const char *scope, const char *policy, char **token )
+static HRESULT windev_exchange( const char *hosting_app, const char *scope, const char *policy, const char *package_sid, char **token )
 {
     unsigned char secret[32], nonce[32], key[32], mac[32];
     struct buf security = {0}, resp = {0}, server_nonce = {0}, cipher = {0};
@@ -990,7 +998,7 @@ static HRESULT windev_exchange( const char *hosting_app, const char *scope, cons
     }
     random_bytes( nonce, sizeof(nonce) );
     sp800108_key( secret, sizeof(secret), nonce, sizeof(nonce), key );
-    ai = rst_auth_info( hosting_app, TRUE, TRUE );
+    ai = rst_auth_info( hosting_app, package_sid ? FALSE : TRUE, package_sid ? FALSE : TRUE, package_sid );
     ts = rst_timestamp( now_s() );
     rst = rst_request( scope, policy );
     si = signed_info( "http://www.w3.org/2001/04/xmldsig-more#hmac-sha256", rst, ts, ai );
@@ -1132,7 +1140,7 @@ HRESULT windev_device_ticket( char **ticket )
 
     if (FAILED(hr = windev_ready())) return hr;
     EnterCriticalSection( &windev_cs );
-    hr = windev_exchange( "{d6d5a677-0872-4ab0-9442-bb792fce85c5}", "www.microsoft.com", "mbi_ssl", ticket );
+    hr = windev_exchange( "{d6d5a677-0872-4ab0-9442-bb792fce85c5}", "www.microsoft.com", "mbi_ssl", NULL, ticket );
     LeaveCriticalSection( &windev_cs );
     return hr;
 }
@@ -1144,9 +1152,58 @@ HRESULT windev_service_ticket( const char *scope, const char *policy, char **tic
 
     if (FAILED(hr = windev_ready())) return hr;
     EnterCriticalSection( &windev_cs );
-    hr = windev_exchange( "{d6d5a677-0872-4ab0-9442-bb792fce85c5}", scope, policy, ticket );
+    hr = windev_exchange( "{d6d5a677-0872-4ab0-9442-bb792fce85c5}", scope, policy, NULL, ticket );
     LeaveCriticalSection( &windev_cs );
     return hr;
+}
+
+/* The RST2 TOKEN_BROKER exchange Windows uses for a UWP package's user ticket (captured 2026-11-20): the Xbox token
+ * broker's hosting app, the user.auth.xboxlive.com MBI scope, and the package's SID, which is what binds the ticket
+ * to the title. The encrypted RSTR decrypts the same way a device ticket does. */
+HRESULT windev_broker_ticket( const char *package_sid, char **ticket )
+{
+    HRESULT hr;
+
+    if (!package_sid || !*package_sid) return E_INVALIDARG;
+    if (FAILED(hr = windev_ready())) return hr;
+    EnterCriticalSection( &windev_cs );
+    hr = windev_exchange( "{83928489-55ae-4c23-94ec-03a106b80ba2}", "service::user.auth.xboxlive.com::MBI_SSL",
+                          "TOKEN_BROKER", package_sid, ticket );
+    LeaveCriticalSection( &windev_cs );
+    return hr;
+}
+
+/* ---- interactive MSA sign-in (associates this device with the user, so the broker ticket above gets a user) ----
+ * Step 1: GET ppsecure/InlineLogin.srf in the package's context and read the PPFT flow token from the page. Uses the
+ * cookie jar so MSPOK et al. carry into the later posts. */
+HRESULT inline_login_begin( const char *package_sid, char **ppft )
+{
+    char *url = strf( "https://login.live.com/ppsecure/InlineLogin.srf?id=80604&scid=1&mkt=en-US&Platform=Windows10"
+                      "&clientid=%s", package_sid );
+    struct buf resp = {0};
+    const char *p, *v, *e;
+    DWORD status;
+
+    *ppft = NULL;
+    cookie_jar( TRUE );
+    status = http_request( L"GET", url, MSA_WEBVIEW_UA, NULL, 0, &resp );
+    free( url );
+    if (status != 200)
+    {
+        WARN( "InlineLogin.srf -> HTTP %lu\n", status );
+        buf_free( &resp );
+        return XA_E_NETWORK;
+    }
+    /* <input type="hidden" name="PPFT" id="..." value="PPFT_VALUE"/> */
+    if ((p = strstr( buf_str( &resp ), "name=\"PPFT\"" )) && (v = strstr( p, "value=\"" )) && (e = strchr( v + 7, '"' )))
+        *ppft = str_dupn( v + 7, e - (v + 7) );
+    else if ((p = strstr( buf_str( &resp ), "\"sFT\":\"" )) && (e = strchr( p + 7, '"' )))
+        *ppft = str_dupn( p + 7, e - (p + 7) );
+    else if ((p = strstr( buf_str( &resp ), "sFT:'" )) && (e = strchr( p + 5, '\'' )))
+        *ppft = str_dupn( p + 5, e - (p + 5) );
+    TRACE( "InlineLogin.srf: %u bytes, PPFT %s\n", (unsigned)resp.n, *ppft ? "found" : "MISSING" );
+    buf_free( &resp );
+    return *ppft ? S_OK : XA_E_XBL;
 }
 
 /* ---- licensing.mp.microsoft.com: the content keys of a package this account is entitled to ---- */
