@@ -15302,3 +15302,24 @@ computed from the package family name. The remaining work for Wine is the device
 TOKEN_BROKER RST2 carries (the `M.C..._SN1.0.D.MsaArtifacts...` blob, encrypted to `http://Passport.NET/STS`) and
 decrypting the RSTR - the device/user association established at interactive sign-in. Captured flows are in the VM's
 Shared folder (`mitm-flows/`); the `d=`/`t=` 403 note in the 10-27 Gears finding was this - we had `t=`, needed `d=`.
+
+## 2026-11-20: Implemented the RST2 TOKEN_BROKER package exchange; confirmed it needs a device-associated user token
+
+Added the captured flow's step 1 to Wine: `windev_broker_ticket(package_sid)` in `dlls/winexboxauth/windevice.c`
+(hosting app `{83928489-...}`, scope `service::user.auth.xboxlive.com::MBI_SSL`, policy `TOKEN_BROKER`,
+`<ps:PackageSid>` in the AuthInfo). It reuses `windev_exchange`'s existing RST2 signing and AES-256-CBC RSTR
+decryption unchanged - that machinery was already correct. Probe: `probe-xboxauth.exe brokerticket <SID>`.
+
+Tested against the real `login.live.com/RST2.srf` on the signed-in dev prefix with Solitaire's package SID: the
+request is well-formed enough to reach MSA's logic, which rejects it **HTTP 200 fault `0x8004883a` (internal
+`0x80045c31`), "Invalid Request"**. Expected: our security header carries only the device STS token (device-only,
+`windev_authenticate`), while the captured Windows request carries a `<wsse:BinarySecurityToken ValueType=
+"urn:liveid:device">` **DeviceDAToken** (`M.C..._D.MsaArtifacts...`) that embeds the signed-in user - the device/user
+association MSA mints at interactive sign-in. A user-scoped TOKEN_BROKER ticket needs that association; a plain device
+token cannot stand in for it.
+
+So the one remaining piece is the **device-user association**: our device-code sign-in (oauth20) never presents the
+device token to MSA, so MSA never associates this prefix's Store device with the account. The next step is to obtain a
+DeviceDAToken - either by the web `ppsecure/post.srf` sign-in presenting our device token (as Windows does; needs the
+account password/2FA, which device-code avoids), or by finding an RST2 that associates an existing user RPS with the
+device. Everything downstream (title/authenticate with `d=<ticket>`, xsts, titlestorage) is captured and ready.
