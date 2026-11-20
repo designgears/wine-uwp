@@ -15331,3 +15331,14 @@ the SID right after `IsAdmin`, and no `SSOFlags`/`LicenseSignatureKeyVersion`. T
 `0x8004883a` "Invalid Request" to **`0x8004883c` "Authentication Failure" (internal `0x80049d5e`)** - the request is
 now well-formed and the server evaluates the credential, which carries a device but no user. So the format is right;
 the one missing thing is the device-associated user credential (DeviceDAToken). Next: the association.
+
+## 2026-11-20 (cont.): option 2 (token-only association) is not in the capture
+
+Searched the captured flows for a token-only (refresh-token) path that mints the DeviceDAToken: the only one is
+`_0009` `ppsecure/post.srf` (`type=19`, `otc=`, `PPFT=`) - the interactive password + 2FA sign-in. There is no
+refresh-token association in this capture because it was a fresh sign-in, and our Wine Store device (provisioned by
+`windevice.c`) has never been associated with the account at all. Associating a brand-new device to the user is what
+the interactive credential flow does. So the device-associated token needs either that interactive `ppsecure/post.srf`
+flow in Wine (presenting our device token; password/2FA), or a captured silent re-auth to confirm a refresh-token
+association path exists. `windev_broker_ticket` is correct and format-verified against the live server up to the
+Authentication Failure; it is ready the moment a DeviceDAToken is available.
