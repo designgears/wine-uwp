@@ -1,10 +1,10 @@
 Vendored from the Wine checkout at $WINE_SRC.
 
-  wine HEAD:     2fba5aab963701c2160d1ceb82a71d63c6425fc0
-                 wineuwp: after a user close, end the process on a fault or after a grace period, as Windows' lifetime manager would.
+  wine HEAD:     15cb662f474706860a68cd7e6267fc539275b08a
+                 winexboxauth: match captured token-broker AuthInfo format.
   upstream base: 9f8c4ae4d35c7ff4153267aba9618c026f5f5583
                  Release 11.22. (2026-11-13)
-  captured:      2026-11-20T03:45:27Z
+  captured:      2026-11-20T11:26:57Z
 
 wine/FILES lists every file in that tree this project has changed. The only things left
 out are generated: autom4te.cache/, the generated configure, and *~ / *.orig / *.rej.
