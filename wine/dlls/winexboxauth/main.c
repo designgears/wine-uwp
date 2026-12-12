@@ -36,6 +36,8 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
         *factory = web_auth_manager_factory();
     else if (!wcscmp( name, L"Windows.ApplicationModel.Store.Preview.StoreConfiguration" ))
         *factory = store_configuration_factory();
+    else if (!wcscmp( name, L"Windows.ApplicationModel.Store.CurrentApp" ))
+        *factory = current_app_factory();
     else if (!wcscmp( name, L"Windows.Gaming.XboxLive.Storage.GameSaveProvider" ))
         *factory = game_save_provider_factory();
     else if (!wcscmp( name, L"Windows.Networking.XboxLive.XboxLiveDeviceAddress" ))
@@ -242,23 +244,25 @@ static void owns_remember( const char *product, const char *puid, HRESULT hr )
     ReleaseSRWLockExclusive( &owns_lock );
 }
 
-HRESULT collections_owns( const char *product )
+/* The account's collections query: FILTER is the JSON members after the beneficiaries (productSkuIds, parentProductId,
+ * ...). *answer is the parsed response on S_OK. may_register lets a licence request register this prefix's Store
+ * device first; a question about ownership alone never does. */
+HRESULT collections_query( const char *filter, BOOL may_register, struct json **answer )
 {
-    char *ticket = NULL, *device_ticket = NULL, *puid, *t, *p, *pr, *body, *headers;
+    char *ticket = NULL, *device_ticket = NULL, *puid, *t, *p, *body, *headers;
     struct buf resp = {0};
     struct json *j;
-    const struct json *items;
     DWORD status;
     HRESULT hr;
-    BOOL owned;
 
+    *answer = NULL;
     account_init();
     load_refresh_token();
     /* the query needs the device's ticket, but registering a device takes one of the account's ten Store device
      * slots: only a licence request may do that, never a question about ownership */
-    if (!windev_registered())
+    if (!may_register && !windev_registered())
     {
-        TRACE( "collections: %s: no Store device registered in this prefix yet\n", debugstr_a(product) );
+        TRACE( "collections: no Store device registered in this prefix yet\n" );
         return E_NOTIMPL;
     }
     puid = account_field( &account.puid );
@@ -267,10 +271,10 @@ HRESULT collections_owns( const char *product )
         free( puid );
         puid = store_get( "puid" );
     }
-    if (owns_cached( product, S(puid), &hr ))
+    if (!puid || !*puid)
     {
         free( puid );
-        return hr;
+        return XA_E_NO_ACCOUNT;
     }
     if (FAILED(hr = windev_device_ticket( &device_ticket )))
     {
@@ -287,11 +291,9 @@ HRESULT collections_owns( const char *product )
         return hr;
     }
     t = json_escape( ticket );
-    p = json_escape( S(puid) );
-    pr = json_escape( product );
+    p = json_escape( puid );
     body = strf( "{\"beneficiaries\":[{\"identityType\":\"msa\",\"identityValue\":\"%s\",\"localTicketReference\":\"%s\"}],"
-                 "\"maxPageSize\":25,\"market\":\"US\",\"productSkuIds\":[{\"productId\":\"%s\"}],\"validityType\":\"Valid\"}",
-                 t, p, pr );
+                 "%s}", t, p, filter );
     headers = strf( "Content-Type: application/json\r\nAuthorization: %s\r\n", device_ticket );
     status = http_request( L"POST", "https://collections.mp.microsoft.com/v7.0/collections/query", headers, body,
                            strlen( body ), &resp );
@@ -299,24 +301,59 @@ HRESULT collections_owns( const char *product )
     str_wipe_free( body );
     str_wipe_free( t );
     free( p );
-    free( pr );
     str_wipe_free( ticket );
     str_wipe_free( device_ticket );
+    free( puid );
     j = json_parse( resp.p, resp.n );
     if (status != 200)
     {
         /* only the error code: the answer quotes the request's ticket */
-        TRACE( "collections query for %s: HTTP %lu, %s\n", debugstr_a(product), status,
-               json_str( json_get( json_get( j, "innererror" ), "code" ) ) );
+        TRACE( "collections query: HTTP %lu, %s\n", status, json_str( json_get( json_get( j, "innererror" ), "code" ) ) );
         json_free( j );
         buf_free( &resp );
-        free( puid );
         return XA_E_NETWORK;
+    }
+    buf_free( &resp );
+    if (!j) return XA_E_NETWORK;
+    *answer = j;
+    return S_OK;
+}
+
+HRESULT collections_owns( const char *product )
+{
+    char *puid, *pr, *filter;
+    const struct json *items;
+    struct json *j;
+    HRESULT hr;
+    BOOL owned;
+
+    account_init();
+    load_refresh_token();
+    puid = account_field( &account.puid );
+    if (!*puid)
+    {
+        free( puid );
+        puid = store_get( "puid" );
+    }
+    if (owns_cached( product, S(puid), &hr ))
+    {
+        free( puid );
+        return hr;
+    }
+    pr = json_escape( product );
+    filter = strf( "\"maxPageSize\":25,\"market\":\"US\",\"productSkuIds\":[{\"productId\":\"%s\"}],\"validityType\":\"Valid\"", pr );
+    free( pr );
+    hr = collections_query( filter, FALSE, &j );
+    free( filter );
+    if (FAILED(hr))
+    {
+        if (hr == E_NOTIMPL) TRACE( "collections: %s: no Store device registered in this prefix yet\n", debugstr_a(product) );
+        free( puid );
+        return hr;
     }
     items = json_get( j, "items" );
     owned = items->type == JSON_ARRAY && items->count;
     json_free( j );
-    buf_free( &resp );
     TRACE( "collections: %s %s\n", debugstr_a(product), owned ? "owned" : "not owned" );
     owns_remember( product, S(puid), owned ? S_OK : S_FALSE );
     free( puid );
@@ -589,6 +626,51 @@ int WINAPI XboxAuthSelfTest( const char *what, const char *arg )
     {
         HRESULT hr = collections_owns( arg ? arg : "" );
         printf( "owns %s -> %#lx\n", arg ? arg : "", hr );
+        return 0;
+    }
+    /* the account's items with a Store id in ARG (comma-separated), or all of them: what CurrentApp's licences are
+     * built from (the service ignores parentProductId and productTypes in this request) */
+    if (!strcmp( what, "addons" ))
+    {
+        struct buf ids = {0};
+        char *list = str_dup( arg ? arg : "" ), *p, *filter;
+        const struct json *items;
+        struct json *j;
+        HRESULT hr;
+        unsigned i;
+
+        for (p = strtok( list, "," ); p; p = strtok( NULL, "," ))
+            buf_printf( &ids, "%s{\"productId\":\"%s\"}", ids.n ? "," : "", p );
+        filter = strf( "\"maxPageSize\":100,\"market\":\"US\",%s%s%s\"validityType\":\"Valid\"",
+                       ids.n ? "\"productSkuIds\":[" : "", buf_str( &ids ), ids.n ? "]," : "" );
+        buf_free( &ids );
+        free( list );
+        /* a licence question, like CurrentApp's: it may register this prefix's Store device */
+        hr = collections_query( filter, TRUE, &j );
+        free( filter );
+        printf( "addons -> %#lx\n", hr );
+        if (FAILED(hr)) return 1;
+        printf( "  answer:" );
+        for (i = 0; i < json_count( j ); i++)
+            printf( " %s%s", j->keys[i], j->items[i].type == JSON_STRING ? "(string)" : "" );
+        printf( "\n" );
+        items = json_get( j, "items" );
+        for (i = 0; i < json_count( items ); i++)
+        {
+            const struct json *it = json_at( items, i );
+            printf( "  %s %s kind=%s token=%s status=%s acquired=%s\n", json_str( json_get( it, "productId" ) ),
+                    json_str( json_get( it, "skuId" ) ), json_str( json_get( it, "productKind" ) ),
+                    json_str( json_get( it, "inAppOfferToken" ) ), json_str( json_get( it, "status" ) ),
+                    json_str( json_get( it, "acquiredDate" ) ) );
+        }
+        if (json_count( items ))
+        {
+            const struct json *it = json_at( items, 0 );
+            printf( "  fields of the first item:" );
+            for (i = 0; i < json_count( it ); i++) printf( " %s", it->keys[i] );
+            printf( "\n" );
+        }
+        json_free( j );
         return 0;
     }
     if (!strcmp( what, "msaticket" ))

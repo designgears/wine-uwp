@@ -1702,12 +1702,14 @@ static void register_wine_classes(void)
         }
         set_class( L"Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager", L"winexboxauth.dll", 0 );
         set_class( L"Windows.ApplicationModel.Store.Preview.StoreConfiguration", L"winexboxauth.dll", 0 );
+        /* the legacy Store licence API: Windows' needs ClipSVC and the Store broker, which a prefix does not have */
+        set_class( L"Windows.ApplicationModel.Store.CurrentApp", L"winexboxauth.dll", 0 );
         set_class( L"Windows.Gaming.XboxLive.Storage.GameSaveProvider", L"winexboxauth.dll", 0 );
         set_class( L"Windows.Networking.XboxLive.XboxLiveDeviceAddress", L"winexboxauth.dll", 0 );
         /* the account picker, which Windows.AccountsControl.dll cannot show here (no user manager) */
         set_class( L"Windows.UI.ApplicationSettings.AccountsSettingsPane", L"winexboxauth.dll", 0 );
         set_class( L"Windows.UI.ApplicationSettings.WebAccountProviderCommand", L"winexboxauth.dll", 0 );
-        printf( "installed: Xbox sign-in (XboxAuthManager, WebAuthenticationCoreManager, StoreConfiguration, "
+        printf( "installed: Xbox sign-in (XboxAuthManager, WebAuthenticationCoreManager, StoreConfiguration, CurrentApp, "
                 "GameSaveProvider, XboxLiveDeviceAddress, AccountsSettingsPane, WebAccountProviderCommand): "
                 "Wine's winexboxauth\n" );
     }
@@ -1934,6 +1936,7 @@ static void collect_checked_classes( BOOL write )
     {
         check_class( L"Windows.Security.Authentication.Web.Core.WebAuthenticationCoreManager", L"winexboxauth.dll", 1 );
         check_class( L"Windows.ApplicationModel.Store.Preview.StoreConfiguration", L"winexboxauth.dll", 1 );
+        check_class( L"Windows.ApplicationModel.Store.CurrentApp", L"winexboxauth.dll", 1 );
         check_class( L"Windows.Gaming.XboxLive.Storage.GameSaveProvider", L"winexboxauth.dll", 1 );
         check_class( L"Windows.Networking.XboxLive.XboxLiveDeviceAddress", L"winexboxauth.dll", 1 );
         check_class( L"Windows.UI.ApplicationSettings.AccountsSettingsPane", L"winexboxauth.dll", 1 );

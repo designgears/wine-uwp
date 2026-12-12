@@ -497,6 +497,7 @@ libs/vkd3d/libs/vkd3d/vkd3d_private.h
 dlls/vcruntime140_app/Makefile.in
 dlls/vcruntime140_app/vcruntime140_app.spec
 dlls/winexboxauth/cloudsave.c
+dlls/winexboxauth/currentapp.c
 dlls/winexboxauth/deviceaddr.c
 dlls/winexboxauth/gamesave.c
 dlls/vcruntime140/misc.c
@@ -517,6 +518,7 @@ dlls/shell32/shellpath.c
 # 2026-11-15: the Store's Best selling covers (d2d1 effect rendering)
 dlls/d2d1/tests/d2d1.c
 include/d2d1effects.idl
+include/mfidl.idl
 # 2026-11-15: the Store's product pages (absent radios, OnlineId)
 dlls/windows.networking/absentdevices.c
 dlls/windows.security.authentication.onlineid/authenticator.c
@@ -534,10 +536,13 @@ dlls/wineappmodel/classes.idl
 dlls/wineappmodel/main.c
 dlls/wineappmodel/wineappmodel.spec
 include/powersetting.h
+include/shcore.h
 include/windows.applicationmodel.background.idl
 include/windows.applicationmodel.idl
 include/windowscontracts.idl
 dlls/d2d1/factory.c
+dlls/mf/session.c
+dlls/mfplat/Makefile.in
 dlls/windows.networking.connectivity/private.h
 dlls/windows.networking.connectivity/vector.c
 dlls/windows.devices.enumeration/pnp.c
