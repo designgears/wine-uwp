@@ -218,6 +218,7 @@ HRESULT msa_token_for_scope( const char *scope, BOOL force, char **token, char *
 void scoped_token_forget( const char *key );
 char *scoped_token_form( const char *key );
 HRESULT collections_owns( const char *product );
+HRESULT collections_query( const char *filter, BOOL may_register, struct json **answer );
 void title_context( char **msa_app, UINT32 *title_id );
 void log_xbl_error( const char *what, DWORD status, const struct buf *resp );
 HRESULT WINAPI XboxAuthHttpGet( const char *url, const char *extra, const char *contract, unsigned char **body,
@@ -362,6 +363,7 @@ IActivationFactory *xboxauth_manager_factory( void );
 IActivationFactory *xboxauth_init_args_factory( void );
 IActivationFactory *web_auth_manager_factory( void );
 IActivationFactory *store_configuration_factory( void );
+IActivationFactory *current_app_factory( void );
 IActivationFactory *game_save_provider_factory( void );
 IActivationFactory *device_address_factory( void );
 IActivationFactory *accounts_pane_factory( void );

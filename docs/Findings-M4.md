@@ -15371,3 +15371,64 @@ presented in the InlineLogin GET; the VM's browser carried OS device cookies we 
 to present our device token/cookie into the web flow so the DAToken binds to it, and the exact derivation - needs one
 more targeted capture (a silent broker re-auth) or careful experimentation, not the user's live password spent on a
 guess. Everything up to this point is built and committed; this is the single remaining unknown.
+
+## 2026-12-12 - Legacy Store in-app purchases: `CurrentApp` answered from the account (issue #11, PokerAlfie)
+
+Issue #11: PokerAlfie (`9N7Q05F4SLZ0`, .NET Native + Xamarin.Forms, 5 durable add-ons) stayed in demo mode and its
+purchase UI reported `Request not supported (0x80070032)`. `Windows.ApplicationModel.Store.CurrentApp` was Windows' own
+`Windows.ApplicationModel.Store.dll`, which needs ClipSVC / LicenseManager / the Store broker; none exist in a prefix.
+
+**What the app actually calls** (strings of `PokerAlfie.UWP.dll`, Plugin.InAppBilling): `LoadListingInformationAsync`,
+`GetAppReceiptAsync`, `RequestProductPurchaseAsync`, `GetUnfulfilledConsumablesAsync`, `ReportConsumableFulfillmentAsync`.
+It never reads `LicenseInformation`: ownership is the `ProductReceipt` elements (`Id`, `ProductId`, `PurchaseDate`) of
+the app receipt, parsed without checking the signature. Offer tokens in its strings: `x_hands_history_v4.0`,
+`x_ask_ai_v4.0`, `x_show_r_card`, `x_show_l_card` (the catalogue adds `x_analysis_v3.0_v4.0`).
+
+**New: `dlls/winexboxauth/currentapp.c`** (registered by `wineuwp-setup` with the other winexboxauth classes).
+- App: `displaycatalog .../products/lookup?alternateId=PackageFamilyName` gives the Store id, the legacy `AppId`
+  (`AlternateIds` `LegacyWindowsStoreProductId`), `MinimumUserAge` and `Properties.HasAddOns`.
+- Listing: `storeedgefd.dsx.mp.microsoft.com/v9.0/products/<id>` and `.../<id>/addons` (titles, formatted prices,
+  type); each add-on's `InAppOfferToken` (this API's product id) from `displaycatalog .../products?bigIds=`. All public.
+- Ownership: the account's collection (`collections_query`, split out of `collections_owns` in main.c), matched **by
+  Store id only** (offer tokens are publisher-chosen and not unique). Owned add-ons the storefront does not list
+  (retired, OEM-only) are added when their catalogue `RelatedProducts` `addOnParent` is the app.
+- Kept per app in xboxauth.bin (`currentapp:<family>`, with the account's PUID; another account or nobody starts from
+  none owned) and refreshed in the background; `LicenseChanged` fires on a change. A purchase with nobody signed in
+  starts the device-code sign-in, then asks again: owned -> `AlreadyPurchased` with a receipt, else `NotPurchased`.
+  Receipts are Windows' layout, unsigned. App licence: active, not a trial (as StoreContext's stand-in).
+
+**Collections facts, measured** (`probe-xboxauth addons [ID,ID...]`):
+- v7.0 `collections/query` **ignores `parentProductId` and `productTypes`** in this request form: every parent gave
+  the same 93 items, apps included. `productSkuIds` does filter.
+- It pages: the answer has `continuationToken`; pass it back in the next request.
+- Item fields: `acquiredDate`, `productId`, `productKind` (Durable/Consumable/UnmanagedConsumable/Application/Game...),
+  `inAppOfferToken` (on add-ons), `skuId`, `status`, `itemId`, ... (`orderId` absent here).
+- The storefront's `.../addons` lists only add-ons on sale: Alienware Command Center (`9PMHP03NJ9QP`) lists none while
+  this account owns two of its add-ons (`Alienware.ControlCenter.OP`, `Alienware.FXDisplay.OP`).
+
+**Verified** (fresh prefix from the 26200 eval ISO, signed in as the developer's account):
+- `probe-currentapp` as Alienware Command Center: both unlisted add-ons found through `addOnParent`, `IsActive=1`, the
+  app receipt carries both `ProductReceipt`s (purchase date 2022-04-06), `RequestProductPurchaseAsync` ->
+  `AlreadyPurchased` (1) with the receipt.
+- As PokerAlfie (not owned here): all 5 `IsActive=0`, receipt has only `AppReceipt`, purchase -> `NotPurchased` (3).
+- In PokerAlfie itself: Settings shows "Hand History: Buy for $2.49" from our listing
+  (`docs/screenshots/pokeralfie-settings-listing-price.png`); Buy -> the app's own "The purchase is not complete"
+  (`docs/screenshots/pokeralfie-buy-not-owned.png`) instead of 0x80070032. The reporter's account (which owns Hands
+  History) is the one that can confirm the restore in this app.
+- Signed out: a purchase starts the device-code sign-in (`WINE_UWP_LAUNCHER=log` shows the link).
+- `collections_owns` unchanged: owned -> `S_OK`, not owned -> `S_FALSE`.
+
+**Wrong turn:** the first `0x8000FFFF` dialog at a game's start looked like a receipt-parsing failure; dropping the
+XML declaration changed nothing. Measured instead: a BP on mrt100_app `RhpThrowEx` (`+45be0`, same RVA as the Store's
+mrt100), then on the app's COM-call stub failure branch (`PokerAlfie.UWP.dll+196a568`, `r14` = the native interface),
+whose vtable was windows.storage's `file_stream_ra_vtbl`; `trace+storage,trace+combase` then showed
+`MediaElement` + `get_ContentType` just before: **`MediaElement.SetSource(stream, contentType)` returns E_UNEXPECTED**
+for the game's sound effects. Open, unrelated to the Store; it repeats per sound, so in-game testing needs "With Sound"
+off. The reporter says audio works on their setup.
+
+**Setting up from nothing on a new machine (2026-12-12):** `git clone --depth 1 --branch wine-11.22` +
+`./sync-wine.sh --to-tree` + `configure --enable-archs=i386,x86_64` builds with **clang** as the PE compiler when no
+mingw is installed (a full build in minutes). The build tree has only `wine` at its top: `new-prefix.sh` needs
+`wineboot` (a two-line `exec wine wineboot` script) and `wineserver` (-> `server/wineserver`) next to it. Small
+probes build with clang against Wine's headers and import libraries with their own entry point (`/entry:start`);
+Wine's CRT start-up objects do not link outside its build (`__xt_z`). See `probes/probe-currentapp.c`.
