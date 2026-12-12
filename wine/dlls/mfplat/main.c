@@ -52,6 +52,9 @@
 
 #include "bcrypt.h"
 #include "pathcch.h"
+#include "roapi.h"
+#include "winstring.h"
+#include "shcore.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
 
@@ -106,6 +109,10 @@ struct transform_activate
     IMFActivate IMFActivate_iface;
     IClassFactory *factory;
     IMFTransform *transform;
+    /* MFCreateMediaExtensionActivate: a Windows Runtime media extension instead of a transform */
+    WCHAR *extension_class;
+    IUnknown *extension_configuration;
+    IUnknown *extension;
 };
 
 struct system_clock
@@ -200,6 +207,11 @@ static ULONG WINAPI transform_activate_Release(IMFActivate *iface)
             IClassFactory_Release(activate->factory);
         if (activate->transform)
             IMFTransform_Release(activate->transform);
+        if (activate->extension)
+            IUnknown_Release(activate->extension);
+        if (activate->extension_configuration)
+            IUnknown_Release(activate->extension_configuration);
+        free(activate->extension_class);
         free(activate);
     }
 
@@ -482,6 +494,52 @@ static HRESULT WINAPI transform_activate_CopyAllItems(IMFActivate *iface, IMFAtt
     return attributes_CopyAllItems(&activate->attributes, dest);
 }
 
+/* Windows.Media.IMediaExtension and Windows.Foundation.Collections.IPropertySet */
+static const GUID IID_IMediaExtension_ = {0x07915118,0x45df,0x442b,{0x8a,0x3f,0xf7,0x82,0x6a,0x63,0x70,0xab}};
+static const GUID IID_IPropertySet_ = {0x8a43ed9f,0xf4e6,0x4421,{0xac,0xf9,0x1d,0xab,0x29,0x86,0x82,0x0c}};
+
+/* Activates the Windows Runtime class and, when there is a configuration, hands it over through
+ * IMediaExtension::SetProperties (slot 6), as Windows does for a media extension. */
+static HRESULT create_media_extension(const WCHAR *class_id, IUnknown *configuration, IUnknown **out)
+{
+    IInspectable *object, *extension, *properties = NULL;
+    HSTRING class;
+    HRESULT hr;
+
+    if (FAILED(hr = WindowsCreateString(class_id, wcslen(class_id), &class)))
+        return hr;
+    hr = RoActivateInstance(class, &object);
+    WindowsDeleteString(class);
+    if (FAILED(hr))
+    {
+        WARN("Failed to activate %s, hr %#lx.\n", debugstr_w(class_id), hr);
+        return hr;
+    }
+
+    if (configuration)
+    {
+        if (SUCCEEDED(hr = IInspectable_QueryInterface(object, &IID_IMediaExtension_, (void **)&extension)))
+        {
+            HRESULT (WINAPI *set_properties)(IInspectable *, IInspectable *) = (*(void ***)extension)[6];
+
+            IUnknown_QueryInterface(configuration, &IID_IPropertySet_, (void **)&properties);
+            hr = set_properties(extension, properties);
+            if (properties)
+                IInspectable_Release(properties);
+            IInspectable_Release(extension);
+        }
+        if (FAILED(hr))
+        {
+            WARN("Failed to configure %s, hr %#lx.\n", debugstr_w(class_id), hr);
+            IInspectable_Release(object);
+            return hr;
+        }
+    }
+
+    *out = (IUnknown *)object;
+    return S_OK;
+}
+
 static HRESULT WINAPI transform_activate_ActivateObject(IMFActivate *iface, REFIID riid, void **obj)
 {
     struct transform_activate *activate = impl_from_IMFActivate(iface);
@@ -491,6 +549,18 @@ static HRESULT WINAPI transform_activate_ActivateObject(IMFActivate *iface, REFI
     TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
 
     EnterCriticalSection(&activate->attributes.cs);
+
+    if (activate->extension_class)
+    {
+        hr = S_OK;
+        if (!activate->extension)
+            hr = create_media_extension(activate->extension_class, activate->extension_configuration,
+                    &activate->extension);
+        if (SUCCEEDED(hr))
+            hr = IUnknown_QueryInterface(activate->extension, riid, obj);
+        LeaveCriticalSection(&activate->attributes.cs);
+        return hr;
+    }
 
     if (!activate->transform)
     {
@@ -535,6 +605,11 @@ static HRESULT WINAPI transform_activate_ShutdownObject(IMFActivate *iface)
     {
         IMFTransform_Release(activate->transform);
         activate->transform = NULL;
+    }
+    if (activate->extension)
+    {
+        IUnknown_Release(activate->extension);
+        activate->extension = NULL;
     }
 
     LeaveCriticalSection(&activate->attributes.cs);
@@ -632,6 +707,43 @@ HRESULT WINAPI MFCreateTransformActivate(IMFActivate **activate)
     TRACE("%p.\n", activate);
 
     return create_transform_activate(NULL, activate);
+}
+
+/***********************************************************************
+ *      MFCreateMediaExtensionActivate (mfplat.@)
+ *
+ * An activation object for the Windows Runtime media extension CLASS_ID; activating it activates the class and passes
+ * CONFIGURATION (an IPropertySet) to IMediaExtension::SetProperties. Windows.UI.Xaml looks it up when a MediaElement
+ * gets its first source and refuses every source (E_UNEXPECTED) when mfplat lacks it.
+ */
+HRESULT WINAPI MFCreateMediaExtensionActivate(const WCHAR *class_id, IUnknown *configuration, REFIID riid, void **obj)
+{
+    struct transform_activate *object;
+    IMFActivate *activate;
+    HRESULT hr;
+
+    TRACE("%s, %p, %s, %p.\n", debugstr_w(class_id), configuration, debugstr_guid(riid), obj);
+
+    if (!obj)
+        return E_POINTER;
+    *obj = NULL;
+    if (!class_id)
+        return E_INVALIDARG;
+
+    if (FAILED(hr = create_transform_activate(NULL, &activate)))
+        return hr;
+    object = impl_from_IMFActivate(activate);
+    if (!(object->extension_class = wcsdup(class_id)))
+    {
+        IMFActivate_Release(activate);
+        return E_OUTOFMEMORY;
+    }
+    if ((object->extension_configuration = configuration))
+        IUnknown_AddRef(configuration);
+
+    hr = IMFActivate_QueryInterface(activate, riid, obj);
+    IMFActivate_Release(activate);
+    return hr;
 }
 
 static const WCHAR transform_keyW[] = L"MediaFoundation\\Transforms";
@@ -7935,12 +8047,33 @@ void WINAPI MFHeapFree(void *p)
 
 /***********************************************************************
  *      MFCreateMFByteStreamOnStreamEx (mfplat.@)
+ *
+ * Like MFCreateMFByteStreamOnStream, for an IStream or a Windows Runtime IRandomAccessStream (which shcore wraps in
+ * an IStream). Windows.UI.Xaml's MediaElement.SetSource(stream, contentType) hands its stream here.
  */
 HRESULT WINAPI MFCreateMFByteStreamOnStreamEx(IUnknown *stream, IMFByteStream **bytestream)
 {
-    FIXME("(%p, %p): stub\n", stream, bytestream);
+    IStream *istream;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", stream, bytestream);
+
+    if (!bytestream)
+        return E_POINTER;
+    *bytestream = NULL;
+    if (!stream)
+        return E_INVALIDARG;
+
+    if (FAILED(IUnknown_QueryInterface(stream, &IID_IStream, (void **)&istream))
+            && FAILED(hr = CreateStreamOverRandomAccessStream(stream, &IID_IStream, (void **)&istream)))
+    {
+        WARN("Unsupported stream %p, hr %#lx.\n", stream, hr);
+        return hr;
+    }
+
+    hr = MFCreateMFByteStreamOnStream(istream, bytestream);
+    IStream_Release(istream);
+    return hr;
 }
 
 static HRESULT WINAPI system_clock_QueryInterface(IMFClock *iface, REFIID riid, void **obj)

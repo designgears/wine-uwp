@@ -54,6 +54,7 @@
 @ stdcall MFCreateLegacyMediaBufferOnMFMediaBuffer(ptr ptr long ptr)
 @ stdcall MFCreateMFByteStreamOnStream(ptr ptr)
 @ stdcall MFCreateMFByteStreamOnStreamEx(ptr ptr)
+@ stdcall MFCreateMediaExtensionActivate(wstr ptr ptr ptr)
 @ stdcall MFCreateMFByteStreamWrapper(ptr ptr)
 @ stdcall MFCreateMFVideoFormatFromMFMediaType(ptr ptr ptr)
 @ stdcall MFCreateMediaBufferFromMediaType(ptr int64 long long ptr)

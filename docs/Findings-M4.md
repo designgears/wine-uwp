@@ -15432,3 +15432,42 @@ mingw is installed (a full build in minutes). The build tree has only `wine` at 
 `wineboot` (a two-line `exec wine wineboot` script) and `wineserver` (-> `server/wineserver`) next to it. Small
 probes build with clang against Wine's headers and import libraries with their own entry point (`/entry:start`);
 Wine's CRT start-up objects do not link outside its build (`__xt_z`). See `probes/probe-currentapp.c`.
+
+## 2026-12-12 - XAML MediaElement sound: three Wine gaps, one host package and an audio-stream leak (PokerAlfie)
+
+PokerAlfie plays its sound effects (MP3s in `Assets/Table`) through a XAML `MediaElement`, and every sound raised an
+app error dialog. Each step was measured, not guessed:
+
+1. **`Exception from HRESULT: 0x8000FFFF`.** BPs down the chain (`MediaElementGenerated::SetSource` -> `CMediaElement::
+   SetSource` -> `MediaEngineHost::Create` -> `MediaEngineHost::Initialize`, all from the 26200 PDB) stopped at
+   `VideoFrameProviderBase::Initialize` returning 0x8000ffff. It is `LoadLibraryExW(L"mfplat.dll", 0x800)` plus six
+   `GetProcAddress`es (`MFStartup`, `MFShutdown`, `MFCreateAttributes`, `MFCreateMFByteStreamOnStream`,
+   `MFCreateMFByteStreamOnStreamEx`, `MFCreateMediaExtensionActivate`), and **any missing export is E_UNEXPECTED for
+   every source**. Wine's mfplat had no `MFCreateMediaExtensionActivate`. Now implemented on mfplat's transform
+   activate object: activating it `RoActivateInstance`s the class and passes the configuration (an `IPropertySet`) to
+   `IMediaExtension::SetProperties` (`{07915118-45df-442b-8a3f-f7826a6370ab}`, slot 6).
+2. **`MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED : 0x80004001`.** `MFCreateMFByteStreamOnStreamEx` was a FIXME stub; XAML
+   wraps the app's WinRT `IRandomAccessStream` with it. Now: an `IStream` directly, otherwise through our shcore's
+   `CreateStreamOverRandomAccessStream` (prototype added to `shcore.h`), then `MFCreateMFByteStreamOnStream`.
+3. **`winegstreamer error: typefind: Internal data stream error` (`reason error (-5)`).** The bytes arrived (typefind
+   said `audio/mpeg layer 3`, 100%) and decodebin picked libav's MP3 decoder, which wants *parsed* MP3; this host had
+   no `mpegaudioparse`. That is **`gst-plugins-good`, a host dependency** (installed here; Linux Mint has it by default,
+   which is likely why the reporter's sound worked). `gst-inspect-1.0 mpegaudioparse` checks for it.
+4. **A leak: one open audio stream per sound.** With sound working, PokerAlfie's PipeWire streams grew 81 -> 108 over
+   five hands, all corked, none removed. The media engine reuses one session and sets each source's topology with
+   `MFSESSION_SETTOPOLOGY_IMMEDIATE`; `session_set_topology` moved the old topology to `removed_topologies`, whose
+   sinks `topology_shutdown()` shuts down only in `IMFMediaSession::Shutdown`. 24 `SetTopology` -> 24 SAR objects and
+   `client_Initialize`s, 0 SAR shutdowns (`trace+mfplat,trace+mmdevapi` counts). Now the replaced topologies' sinks are
+   shut down when the new one is set, except any sink the new topology also outputs to. After: 27 streams opened and
+   27 removed in five hands, one left (`pactl subscribe`, `pactl list sink-inputs`).
+
+Wine's own tests on the result: `mf_test mf` 10285 tests, `mf_test topology` 8216, `mfplat_test mfplat` 5.7M, all 0
+failures (no test covers the three changes; without a Windows machine no conformance test was added for them).
+`docs/screenshots/pokeralfie-table-with-sound.png`: a hand in progress, no dialog. Not re-checked: other apps that
+play media through a session (Media Player, Store trailers, Shapr3D tutorials) are not installed on this machine.
+
+Two things that cost time: **Wine buffers debug output**, so a BP hit count read while the app runs is not a count
+(44 log lines after a minute); measure from outside (PipeWire) or flood a channel so it flushes. And **`wineboot -i` on
+a fresh test prefix stops at the Mono/Gecko install dialog**: use `WINEDLLOVERRIDES="mscoree=;mshtml="` as
+`new-prefix.sh` does, or a test run waits for nothing until it is killed. `mf_test.exe` with no argument runs every
+subtest and one of them hangs here; name the subtest (`mf_test.exe mf`).
