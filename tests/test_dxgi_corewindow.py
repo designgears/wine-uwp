@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exercise the production CoreWindow adapter with mock COM/Win32 calls.
 
-Checks routing, reference balance and failed installation under ASan/UBSan.
+Checks routing, reference balance, failed installation and the swap chain's full screen and
+resize methods under ASan/UBSan.
 The Windows probe covers the real DXVK vtable and D3D12 presentation separately.
 """
 from pathlib import Path
@@ -21,6 +22,16 @@ prefix = r'''
 #define WINAPI
 #define CALLBACK
 #define TRUE 1
+#define FALSE 0
+#define SUCCEEDED(hr) ((hr)>=0)
+#define DXGI_ERROR_NOT_CURRENTLY_AVAILABLE ((int32_t)0x887a0022)
+#define GWL_STYLE (-16)
+#define GWL_EXSTYLE (-20)
+#define WS_CAPTION 0xc00000
+#define SWP_NOMOVE 2
+#define SWP_NOZORDER 4
+#define SWP_NOACTIVATE 0x10
+#define SWP_ASYNCWINDOWPOS 0x4000
 #define S_OK 0
 #define E_NOTIMPL ((int32_t)0x80004001)
 #define E_FAIL ((int32_t)0x80004005)
@@ -35,7 +46,9 @@ prefix = r'''
 #define PAGE_READWRITE 4
 #define TRACE(...) ((void)0)
 #define ERR(...) ((void)0)
-typedef uint32_t DWORD;
+typedef uint32_t DWORD, UINT;
+typedef int32_t LONG;
+typedef struct {LONG left,top,right,bottom;} RECT;
 typedef int32_t HRESULT;
 typedef int BOOL, INIT_ONCE;
 typedef wchar_t WCHAR;
@@ -52,7 +65,17 @@ typedef struct {
 struct IUnknown {const unknown_vtbl *lpVtbl;};
 typedef struct {int unused;} DXGI_SWAP_CHAIN_DESC1;
 typedef struct {int unused;} IDXGIOutput;
-typedef struct {int unused;} IDXGISwapChain1;
+typedef struct {UINT Width,Height;} DXGI_MODE_DESC;
+typedef struct IDXGISwapChain1 IDXGISwapChain1;
+typedef struct {
+    HRESULT (*GetHwnd)(IDXGISwapChain1 *,HWND *);
+    HRESULT (*SetFullscreenState)(IDXGISwapChain1 *,BOOL,IDXGIOutput *);
+    HRESULT (*GetFullscreenState)(IDXGISwapChain1 *,BOOL *,IDXGIOutput **);
+    HRESULT (*ResizeTarget)(IDXGISwapChain1 *,const DXGI_MODE_DESC *);
+} swapchain_vtbl;
+struct IDXGISwapChain1 {const swapchain_vtbl *lpVtbl;};
+#define IDXGISwapChain1_GetHwnd(o,h) ((o)->lpVtbl->GetHwnd(o,h))
+#define IDXGISwapChain1_GetFullscreenState(o,s,t) ((o)->lpVtbl->GetFullscreenState(o,s,t))
 typedef struct IDXGIFactory2 IDXGIFactory2;
 typedef struct {
     HRESULT (*CreateSwapChainForCoreWindow)(IDXGIFactory2 *,IUnknown *,IUnknown *,const DXGI_SWAP_CHAIN_DESC1 *,IDXGIOutput *,IDXGISwapChain1 **);
@@ -73,6 +96,28 @@ static IDXGIFactory2 bootstrap={&table}, actual={&table};
 static int failure, loads, releases, factory_refs, pinned, protection=2, protect_calls, calls;
 static const wchar_t *setting=L"1";
 static int module_id;
+/* the swap chain's window, and what native DXGI and SetWindowPos were asked to do */
+static DWORD window_thread=1;
+static LONG window_style=WS_CAPTION;
+static const wchar_t *window_class=L"Windows.UI.Core.CoreWindow";
+static BOOL native_fullscreen;
+static int native_set, native_resize, window_moves, move_fail;
+static HRESULT swap_hwnd(IDXGISwapChain1 *s,HWND *out) {*out=(void *)0x1234;return S_OK;}
+static HRESULT swap_set(IDXGISwapChain1 *s,BOOL on,IDXGIOutput *o) {++native_set;native_fullscreen=on;return S_OK;}
+static HRESULT swap_get(IDXGISwapChain1 *s,BOOL *on,IDXGIOutput **o) {assert(!o);*on=native_fullscreen;return S_OK;}
+static HRESULT swap_resize(IDXGISwapChain1 *s,const DXGI_MODE_DESC *m) {++native_resize;return m?S_OK:DXGI_ERROR_INVALID_CALL;}
+static swapchain_vtbl swap_table={swap_hwnd,swap_set,swap_get,swap_resize};
+static DWORD GetWindowThreadProcessId(HWND h,DWORD *pid) {assert(h==(void *)0x1234 && !pid);return window_thread;}
+static DWORD GetCurrentThreadId(void) {return 1;}
+static int GetClassNameW(HWND h,WCHAR *out,int n) {assert(wcslen(window_class)<(size_t)n);wcscpy(out,window_class);return wcslen(out);}
+static LONG GetWindowLongW(HWND h,int index) {return index==GWL_STYLE?window_style:0;}
+static void SetRect(RECT *r,LONG a,LONG b,LONG c,LONG d) {r->left=a;r->top=b;r->right=c;r->bottom=d;}
+static BOOL AdjustWindowRectEx(RECT *r,DWORD style,BOOL menu,DWORD ex) {r->left-=4;r->top-=30;r->right+=4;r->bottom+=4;return 1;}
+static BOOL SetWindowPos(HWND h,HWND after,int x,int y,int cx,int cy,UINT flags) {
+    /* a call without SWP_ASYNCWINDOWPOS waits for the window's thread */
+    assert(cx==1032 && cy==634 && flags==(SWP_ASYNCWINDOWPOS|SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE));
+    ++window_moves;return !move_fail;
+}
 static HRESULT create_factory(REFIID iid,void **out) {
     assert(iid==&IID_IDXGIFactory2);
     if(failure==3)return E_FAIL;
@@ -80,6 +125,7 @@ static HRESULT create_factory(REFIID iid,void **out) {
 }
 static unsigned release_factory(IDXGIFactory2 *f) {assert(f==&bootstrap);return --factory_refs;}
 static HMODULE LoadLibraryW(const WCHAR *name) {assert(!wcscmp(name,L"dxgi.dll"));++loads;return failure==1?NULL:&module_id;}
+static HMODULE GetModuleHandleW(const WCHAR *name) {assert(!wcscmp(name,L"dxgi.dll"));return &module_id;}
 static void *GetProcAddress(HMODULE m,const char *name) {assert(m==&module_id && !strcmp(name,"CreateDXGIFactory1"));return failure==2?NULL:create_factory;}
 static void FreeLibrary(HMODULE m) {assert(m==&module_id);++releases;}
 static DWORD GetLastError(void) {return 5;}
@@ -89,7 +135,8 @@ static BOOL GetModuleHandleExW(DWORD flags,const WCHAR *address,HMODULE *out) {
     *out=&module_id;return 1;
 }
 static BOOL VirtualProtect(void *p,size_t n,DWORD requested,DWORD *previous) {
-    assert(p==&table.CreateSwapChainForCoreWindow && n==sizeof(void *));
+    assert((p==&table.CreateSwapChainForCoreWindow || p==&swap_table.SetFullscreenState || p==&swap_table.ResizeTarget)
+           && n==sizeof(void *));
     ++protect_calls;
     if((failure==6 && protect_calls==1)||(failure==7 && protect_calls==2))return 0;
     *previous=protection;protection=requested;return 1;
@@ -112,7 +159,7 @@ static IUnknown core;
 static IUnknown device;
 static DXGI_SWAP_CHAIN_DESC1 description;
 static IDXGIOutput output;
-static IDXGISwapChain1 result;
+static IDXGISwapChain1 result={&swap_table};
 static int core_refs=1, query_fail, handle_fail;
 static HWND window=(void *)0x1234;
 static HRESULT native_result=S_OK;
@@ -127,6 +174,31 @@ static const unknown_vtbl core_table={query,NULL,release,get_hwnd};
 static HRESULT route_hwnd(IDXGIFactory2 *f,IUnknown *d,HWND w,const DXGI_SWAP_CHAIN_DESC1 *s,const void *fullscreen,IDXGIOutput *o,IDXGISwapChain1 **r) {
     assert(f==&actual && d==&device && w==window && s==&description && !fullscreen && o==&output);
     ++calls;if(FAILED(native_result))return native_result;*r=&result;return S_OK;
+}
+static void check_swapchain(void) {
+    const DXGI_MODE_DESC mode={1024,600};
+    /* both methods redirected, once, and the table protected again */
+    assert(swap_table.SetFullscreenState==core_window_set_fullscreen_state && swap_table.ResizeTarget==core_window_resize_target);
+    assert(protection==2 && protect_calls==6);
+#define FULLSCREEN(on) swap_table.SetFullscreenState(&result,on,NULL)
+#define RESIZE(m) swap_table.ResizeTarget(&result,m)
+    /* the window's own thread: DXVK's methods */
+    assert(FULLSCREEN(TRUE)==S_OK && native_fullscreen && native_set==1);
+    assert(RESIZE(&mode)==S_OK && native_resize==1 && !window_moves);
+    /* another thread leaves what the window's thread entered, then has nothing left to do */
+    window_thread=2;
+    assert(FULLSCREEN(FALSE)==S_OK && !native_fullscreen && native_set==2);
+    assert(FULLSCREEN(FALSE)==S_OK && native_set==2);
+    assert(FULLSCREEN(TRUE)==DXGI_ERROR_NOT_CURRENTLY_AVAILABLE && !native_fullscreen && native_set==2);
+    /* its resize is posted, and skipped for a window in full screen */
+    assert(RESIZE(&mode)==S_OK && window_moves==1 && native_resize==1);
+    window_style=0;assert(RESIZE(&mode)==S_OK && window_moves==1 && native_resize==1);window_style=WS_CAPTION;
+    move_fail=1;assert(FAILED(RESIZE(&mode)) && window_moves==2);move_fail=0;
+    assert(RESIZE(NULL)==DXGI_ERROR_INVALID_CALL && native_resize==2);
+    /* any other window: DXVK's methods, from any thread */
+    window_class=L"Other";
+    assert(FULLSCREEN(TRUE)==S_OK && native_set==3 && RESIZE(&mode)==S_OK && native_resize==3 && window_moves==2);
+    puts("full screen and resizing from the window's thread and another one: PASS");
 }
 int main(int argc,char **argv) {
     failure=atoi(argv[1]);core.lpVtbl=&core_table;
@@ -143,6 +215,8 @@ int main(int argc,char **argv) {
     IDXGISwapChain1 *swap=NULL;
 #define CALL(d,w,s,r) table.CreateSwapChainForCoreWindow(&actual,d,w,s,&output,r)
     assert(CALL(&device,&core,&description,&swap)==S_OK && swap==&result && calls==1 && core_refs==1);
+    swap=NULL;assert(CALL(&device,&core,&description,&swap)==S_OK && calls==2);
+    check_swapchain();
     swap=(void *)1;assert(CALL(NULL,&core,&description,&swap)==DXGI_ERROR_INVALID_CALL && !swap);
     swap=(void *)1;assert(CALL(&device,NULL,&description,&swap)==DXGI_ERROR_INVALID_CALL && !swap);
     swap=(void *)1;assert(CALL(&device,&core,NULL,&swap)==DXGI_ERROR_INVALID_CALL && !swap);
@@ -150,7 +224,7 @@ int main(int argc,char **argv) {
     query_fail=1;swap=(void *)1;assert(CALL(&device,&core,&description,&swap)==DXGI_ERROR_INVALID_CALL && !swap && core_refs==1);query_fail=0;
     handle_fail=1;assert(CALL(&device,&core,&description,&swap)==E_FAIL && !swap && core_refs==1);handle_fail=0;
     window=NULL;assert(CALL(&device,&core,&description,&swap)==DXGI_ERROR_INVALID_CALL && !swap && core_refs==1);window=(void *)0x1234;
-    native_result=E_FAIL;assert(CALL(&device,&core,&description,&swap)==E_FAIL && !swap && core_refs==1 && calls==2);
+    native_result=E_FAIL;assert(CALL(&device,&core,&description,&swap)==E_FAIL && !swap && core_refs==1 && calls==3);
     puts("routing, errors, reference balance and idempotent installation: PASS");
     return 0;
 }

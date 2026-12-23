@@ -15594,3 +15594,52 @@ every resource shared, and PokerAlfie is AE 0.
 
 Open: the first time Visualize opens after a start, the "Used Materials" swatch stays plain grey; leaving and opening it again
 shows it. The CPU path does the same.
+
+## 2026-12-23 - Gears of War 4 in full screen: DXVK's ResizeTarget deadlocks with the CoreWindow's thread
+
+Gears of War 4 14.4.0.2, RTX 4060 Laptop, NVIDIA 620.85.02, KDE Wayland (Xwayland), Wine 11.22 runtime v2026.12.12 with
+`wineuwp.dll` rebuilt from 091c99a plus this change. With Wine's own d3d12/dxgi the game stops presenting on any swap
+chain resize (GPU at 0 %); not investigated further. With DXVK's dxgi and vkd3d-proton (Proton Experimental's, beside
+`GearGame.exe`) and `WINE_UWP_DXVK_COREWINDOW=1`, entering full screen hung in two places:
+
+- **The window.** The render thread was inside DXVK's dxgi, in a win32u window call, while the CoreWindow's thread waited
+  in the game's own code. `ResizeTarget` moves the window with a call that waits for the window's thread. `wineuwp/dxgi.c`
+  now also redirects `SetFullscreenState` and `ResizeTarget` of the native swap chain: for a CoreWindow of another thread
+  the resize is posted (`SWP_ASYNCWINDOWPOS`), skipped when the window has no caption (full screen), and
+  `SetFullscreenState(TRUE)` answers `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`, as full screen is the view's to change.
+  Other windows get DXVK's own methods.
+- **A shared fence.** After that, vkd3d-proton's queue threads stayed in Vulkan waits. `VKD3D_CONFIG=ignore_shared_fence`
+  (normal fences for `D3D12_FENCE_FLAG_SHARED`) ends it. That fits the fence rewind of 10-27, since vkd3d-proton's shared
+  fences are bare timeline semaphores, but the rewind itself was not traced here.
+
+With both, the game starts in full screen at 1920x1200 and keeps rendering at its title screen (over a minute, GPU 90-98 %);
+the same settings file hung without the second. `stage/spartauwp/local.env` (now `profiles/Microsoft.SpartaUWP_8wekyb3d8bbwe.env`):
+
+    WINE_UWP_DXVK_COREWINDOW=1
+    WINEDLLOVERRIDES+=d3d11,d3d12,d3d12core,dxgi=n
+    VKD3D_CONFIG=ignore_shared_fence
+
+**Open.** Switching between windowed and full screen from the game's menu is untested, as are other CoreWindow games on
+DXVK (Forza Horizon 3, Minecraft). The campaign starts and plays (user report); its first load is long.
+Separately, at start `Microsoft.Xbox.ChatAudio.dll` faulted on a NULL `MainView.CoreWindow`: combase's view lookup gave up
+after 1000 ms, and took about 1.1 s in one trace. A longer timeout avoids it; not part of this change.
+
+**Review of the change (same day, RTX 5090, stock DXVK 3.1.1, Xvfb).** `probes/probe-corewindow-fullscreen.c` stands in for
+the game: the main thread owns a CoreWindow-class window, a second thread the swap chain. Without the change `ResizeTarget` and
+`SetFullscreenState(TRUE)` from the second thread never return while the first waits for it; with it they do, and the resize
+arrives once the window's thread handles messages. The probe found two defects in the first version:
+
+- `SetFullscreenState(FALSE)` from the render thread answered S_OK without leaving a full screen the window's own thread had
+  entered (it worked before). It goes to DXVK now whenever the swap chain is in full screen.
+- A resize still queued when the view entered full screen was applied afterwards and left a 1032x634 borderless window in the
+  corner. `set_full_screen` handles queued sent messages before it takes the frame off.
+
+`tests/test_dxgi_corewindow.py` covers the two methods as well. It also showed that the refactored vtable helper had lost the
+undo for a page protection that can't be restored; that is back.
+
+**Minecraft is not affected.** 1.21.51 goes full screen through the view (F11: `put_SuppressSystemOverlays` 0 and 3), not through
+the swap chain, and F11 there and back works with DXVK (`docs/screenshots/minecraft-uwp-full-screen-f11.png`, at its welcome
+page). Calculator AE 0, `kb` 0/0/0, Feedback Hub 899 and Solitaire's menu are as before. Media Player stayed blank in this test
+setup with and without the change, so it says nothing here. Still untested: Forza Horizon 3 (a game that asks the swap chain for
+full screen from its render thread is now refused, where DXVK used to do it if the view thread was handling messages), and Gears
+itself with the review's changes.

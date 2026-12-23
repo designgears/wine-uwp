@@ -11,6 +11,7 @@ Build recipes and DLL selection are in [packaging/README.md](../packaging/README
 | --- | --- |
 | `probe-device-enumeration.c` | Device-kind display enumeration, driver property, Name, null output and an empty query |
 | `probe-corewindow-swapchain.c` | CoreWindow HWND, reference lifetime, null arguments and dummy-composition ResizeBuffers1 |
+| `probe-corewindow-fullscreen.c` | A CoreWindow swap chain's ResizeTarget and SetFullscreenState from a render thread the view thread waits for (DXVK) |
 | `probe-package-info.c` | Optional count in GetCurrentPackageInfo and GetCurrentPackageInfo2, with a synthetic package identity |
 | `probe-known-folder.c` | LocalAppData with KF_FLAG_NO_APPCONTAINER_REDIRECTION matches the ordinary lookup |
 | `probe-store-updates.c` | Completed empty update list, typed interfaces, iteration and E_BOUNDS |

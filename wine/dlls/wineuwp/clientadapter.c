@@ -374,8 +374,12 @@ static void set_full_screen( struct window_adapter *adapter, BOOL enter )
 {
     HWND hwnd = adapter->hwnd;
     LONG style;
+    MSG msg;
 
     if (!hwnd) return;
+    /* A swap chain's ResizeTarget posts its resize from the render thread (core_window_resize_target in dxgi.c). Apply
+     * one that is still queued while the window has its frame: after the change it would shrink the full screen window. */
+    if (enter) PeekMessageW( &msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE );
     style = GetWindowLongW( hwnd, GWL_STYLE );
     if (enter)
     {
