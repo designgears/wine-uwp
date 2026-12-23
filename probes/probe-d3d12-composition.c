@@ -277,6 +277,276 @@ static void test_on12( UINT width, UINT height )
     check( "D3D11 device references left", refs, 0 );
 }
 
+/* Both devices go on without waiting for anything: every round must still see the other side's last word. The queue is
+ * kept busy, so that a missing wait shows, and some resources are acquired or released twice. */
+static void test_on12_order( UINT width, UINT height )
+{
+    enum { ROUNDS = 100, SIZE = 1 << 20 };
+    D3D12_DESCRIPTOR_HEAP_DESC heap_desc = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2 };
+    D3D12_HEAP_PROPERTIES heap = { D3D12_HEAP_TYPE_DEFAULT };
+    D3D11_RESOURCE_FLAGS flags = { D3D11_BIND_RENDER_TARGET }, buffer_flags = { D3D11_BIND_VERTEX_BUFFER };
+    static ID3D12GraphicsCommandList *before[ROUNDS], *after[ROUNDS];
+    ID3D12Resource *texture, *scratch, *buffer, *upload, *readback;
+    int i, j, bad[4] = {0}, first[4] = {-1, -1, -1, -1};
+    ID3D12GraphicsCommandList *saved_list = list;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv, scratch_rtv;
+    D3D12_TEXTURE_COPY_LOCATION src = {0}, dst = {0};
+    D3D11_TEXTURE2D_DESC staging_desc = {0};
+    D3D11_BUFFER_DESC staging_buffer_desc = {0};
+    ID3D11Texture2D *staging;
+    ID3D11Buffer *staging_buffer;
+    ID3D12CommandAllocator *allocators;
+    D3D11_MAPPED_SUBRESOURCE map;
+    ID3D12DescriptorHeap *descriptors;
+    LARGE_INTEGER start, middle, end, freq;
+    ID3D11RenderTargetView *view;
+    ID3D11DeviceContext *context;
+    D3D12_RESOURCE_DESC desc = {0};
+    ID3D11Resource *wrapped[2];
+    ID3D11On12Device *on12;
+    ID3D11Device *device11;
+    UINT32 *bits, data[4];
+    BYTE *bytes;
+    UINT size;
+
+    printf( "-- D3D11On12, %u rounds without waiting\n", ROUNDS );
+    if (!hr_ok( "D3D11On12CreateDevice", D3D11On12CreateDevice( (IUnknown *)device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0,
+            (IUnknown **)&queue, 1, 0, &device11, &context, NULL ))) return;
+    ID3D11Device_QueryInterface( device11, &IID_ID3D11On12Device, (void **)&on12 );
+    ID3D12Device_CreateDescriptorHeap( device, &heap_desc, &IID_ID3D12DescriptorHeap, (void **)&descriptors );
+    rtv = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart( descriptors );
+    scratch_rtv.ptr = rtv.ptr + ID3D12Device_GetDescriptorHandleIncrementSize( device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV );
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = width; desc.Height = height;
+    desc.DepthOrArraySize = desc.MipLevels = 1; desc.SampleDesc.Count = 1; desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (!hr_ok( "texture", ID3D12Device_CreateCommittedResource( device, &heap, 0, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+            NULL, &IID_ID3D12Resource, (void **)&texture ))) return;
+    desc.Width = desc.Height = 4096; desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    if (!hr_ok( "scratch", ID3D12Device_CreateCommittedResource( device, &heap, 0, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+            NULL, &IID_ID3D12Resource, (void **)&scratch ))) return;
+    ID3D12Device_CreateRenderTargetView( device, texture, NULL, rtv );
+    ID3D12Device_CreateRenderTargetView( device, scratch, NULL, scratch_rtv );
+    buffer = create_buffer( D3D12_HEAP_TYPE_DEFAULT, 0, D3D12_RESOURCE_STATE_COMMON, SIZE );
+    upload = create_buffer( D3D12_HEAP_TYPE_UPLOAD, 0, D3D12_RESOURCE_STATE_GENERIC_READ, ROUNDS * 16 );
+    readback = create_buffer( D3D12_HEAP_TYPE_READBACK, 0, D3D12_RESOURCE_STATE_COPY_DEST, ROUNDS * 1024 );
+    ID3D12Resource_Map( upload, 0, NULL, (void **)&bits );
+    for (i = 0; i < ROUNDS; i++) bits[i * 4 + 3] = 0x12000000 + i;
+    ID3D12Resource_Unmap( upload, 0, NULL );
+
+    ID3D12Device_CreateCommandAllocator( device, 0, &IID_ID3D12CommandAllocator, (void **)&allocators );
+    for (i = 0; i < ROUNDS; i++)
+    {
+        float color[4] = { i / 255.0f, 0, 1, 1 };
+        D3D12_BOX box = { width - 1, height - 1, 0, width, height, 1 };
+
+        ID3D12Device_CreateCommandList( device, 0, 0, allocators, NULL, &IID_ID3D12GraphicsCommandList, (void **)&before[i] );
+        list = before[i];
+        for (j = 0; j < 8; j++)
+        {
+            /* not two clears in a row, which a driver could drop */
+            ID3D12GraphicsCommandList_ClearRenderTargetView( list, scratch_rtv, j & 1 ? red : color, 0, NULL );
+            barrier( scratch, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE );
+            barrier( scratch, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
+        }
+        ID3D12GraphicsCommandList_ClearRenderTargetView( list, rtv, color, 0, NULL );
+        ID3D12GraphicsCommandList_CopyBufferRegion( list, buffer, SIZE - 16, upload, i * 16, 16 );
+        ID3D12GraphicsCommandList_Close( list );
+
+        ID3D12Device_CreateCommandList( device, 0, 0, allocators, NULL, &IID_ID3D12GraphicsCommandList, (void **)&after[i] );
+        list = after[i];
+        barrier( texture, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE );
+        src.pResource = texture;
+        dst.pResource = readback; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint.Offset = i * 1024;
+        dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        dst.PlacedFootprint.Footprint.Width = dst.PlacedFootprint.Footprint.Height = dst.PlacedFootprint.Footprint.Depth = 1;
+        dst.PlacedFootprint.Footprint.RowPitch = 256;
+        ID3D12GraphicsCommandList_CopyTextureRegion( list, &dst, 0, 0, 0, &src, &box );
+        barrier( texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET );
+        ID3D12GraphicsCommandList_CopyBufferRegion( list, readback, i * 1024 + 512, buffer, SIZE - 16, 16 );
+        ID3D12GraphicsCommandList_Close( list );
+    }
+    list = saved_list;
+
+    if (!hr_ok( "wrapped texture", ID3D11On12Device_CreateWrappedResource( on12, (IUnknown *)texture, &flags,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, &IID_ID3D11Resource, (void **)&wrapped[0] ))) return;
+    if (!hr_ok( "wrapped buffer", ID3D11On12Device_CreateWrappedResource( on12, (IUnknown *)buffer, &buffer_flags,
+            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON, &IID_ID3D11Resource, (void **)&wrapped[1] ))) return;
+    if (!hr_ok( "view", ID3D11Device_CreateRenderTargetView( device11, wrapped[0], NULL, &view ))) return;
+    staging_desc.Width = ROUNDS; staging_desc.Height = staging_desc.MipLevels = staging_desc.ArraySize = staging_desc.SampleDesc.Count = 1;
+    staging_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; staging_desc.Usage = D3D11_USAGE_STAGING; staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (!hr_ok( "staging", ID3D11Device_CreateTexture2D( device11, &staging_desc, NULL, &staging ))) return;
+    staging_buffer_desc.ByteWidth = ROUNDS * 16; staging_buffer_desc.Usage = D3D11_USAGE_STAGING;
+    staging_buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (!hr_ok( "staging buffer", ID3D11Device_CreateBuffer( device11, &staging_buffer_desc, NULL, &staging_buffer ))) return;
+
+    QueryPerformanceFrequency( &freq );
+    QueryPerformanceCounter( &start );
+    for (i = 0; i < ROUNDS; i++)
+    {
+        D3D11_BOX box = { width - 1, height - 1, 0, width, height, 1 }, buffer_box = { SIZE - 16, 0, 0, SIZE, 1, 1 };
+        float color[4] = { 0, i / 255.0f, 1, 1 };
+
+        ID3D12CommandQueue_ExecuteCommandLists( queue, 1, (ID3D12CommandList **)&before[i] );
+        for (j = 0; j < (i % 3 ? 1 : 2); j++) ID3D11On12Device_AcquireWrappedResources( on12, wrapped, 2 );
+        ID3D11DeviceContext_CopySubresourceRegion( context, (ID3D11Resource *)staging, 0, i, 0, 0, wrapped[0], 0, &box );
+        ID3D11DeviceContext_CopySubresourceRegion( context, (ID3D11Resource *)staging_buffer, 0, i * 16, 0, 0, wrapped[1], 0, &buffer_box );
+        ID3D11DeviceContext_ClearRenderTargetView( context, view, color );
+        for (j = 0; j < 4; j++) data[j] = 0x34000000 + i;
+        ID3D11DeviceContext_UpdateSubresource( context, wrapped[1], 0, &buffer_box, data, 0, 0 );
+        for (j = 0; j < (i % 4 ? 1 : 2); j++) ID3D11On12Device_ReleaseWrappedResources( on12, wrapped, 2 );
+        ID3D11DeviceContext_Flush( context );
+        ID3D12CommandQueue_ExecuteCommandLists( queue, 1, (ID3D12CommandList **)&after[i] );
+    }
+    QueryPerformanceCounter( &middle );
+    submit();
+    QueryPerformanceCounter( &end );
+    printf( "      %.2f ms per round, then %.1f ms for the queue\n", (middle.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart / ROUNDS,
+            (end.QuadPart - middle.QuadPart) * 1000.0 / freq.QuadPart );
+
+    ID3D12Resource_Map( readback, 0, NULL, (void **)&bytes );
+#define EXPECT( n, got, expect ) do { UINT32 g = got; if (g != (expect)) { if (!bad[n]++) { first[n] = i; data[n] = g; } } } while (0)
+    for (i = 0; i < ROUNDS; i++)
+    {
+        EXPECT( 0, *(UINT32 *)(bytes + i * 1024), 0xff0000ff | i << 8 );
+        EXPECT( 1, *(UINT32 *)(bytes + i * 1024 + 512 + 12), 0x34000000 + i );
+    }
+    ID3D12Resource_Unmap( readback, 0, NULL );
+    if (hr_ok( "Map", ID3D11DeviceContext_Map( context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &map )))
+    {
+        for (i = 0; i < ROUNDS; i++) EXPECT( 2, ((UINT32 *)map.pData)[i], 0xff0000ff | i << 16 );
+        ID3D11DeviceContext_Unmap( context, (ID3D11Resource *)staging, 0 );
+    }
+    if (hr_ok( "Map", ID3D11DeviceContext_Map( context, (ID3D11Resource *)staging_buffer, 0, D3D11_MAP_READ, 0, &map )))
+    {
+        for (i = 0; i < ROUNDS; i++) EXPECT( 3, ((UINT32 *)map.pData)[i * 4 + 3], 0x12000000 + i );
+        ID3D11DeviceContext_Unmap( context, (ID3D11Resource *)staging_buffer, 0 );
+    }
+    for (i = 0; i < 4; i++)
+    {
+        static const char *names[] = { "D3D12 sees D3D11's texture", "D3D12 sees D3D11's buffer", "D3D11 sees D3D12's texture", "D3D11 sees D3D12's buffer" };
+        if (bad[i]) printf( "      first wrong round %d: %08x\n", first[i], data[i] );
+        check( names[i], bad[i], 0 );
+    }
+
+    for (i = 0; i < ROUNDS; i++) { ID3D12GraphicsCommandList_Release( before[i] ); ID3D12GraphicsCommandList_Release( after[i] ); }
+    ID3D12CommandAllocator_Release( allocators ); ID3D12DescriptorHeap_Release( descriptors );
+    /* released right after use: nothing may be freed under the GPU */
+    ID3D11On12Device_AcquireWrappedResources( on12, wrapped, 2 );
+    ID3D11On12Device_ReleaseWrappedResources( on12, wrapped, 2 );
+    ID3D11RenderTargetView_Release( view ); ID3D11Resource_Release( wrapped[0] ); ID3D11Resource_Release( wrapped[1] );
+    ID3D11Texture2D_Release( staging ); ID3D11Buffer_Release( staging_buffer );
+    ID3D12Resource_Release( texture ); ID3D12Resource_Release( scratch ); ID3D12Resource_Release( buffer );
+    ID3D12Resource_Release( upload ); ID3D12Resource_Release( readback );
+    ID3D11On12Device_Release( on12 ); ID3D11DeviceContext_Release( context );
+    size = ID3D11Device_Release( device11 );
+    check( "D3D11 device references left", size, 0 );
+}
+
+/* Every byte of every subresource, both ways. */
+static void test_on12_format( const char *name, DXGI_FORMAT format, UINT width, UINT height, UINT levels, UINT layers )
+{
+    enum { MAX = 32 };
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT prints[MAX];
+    D3D12_HEAP_PROPERTIES heap = { D3D12_HEAP_TYPE_DEFAULT };
+    D3D12_TEXTURE_COPY_LOCATION image = {0}, placed = {0};
+    ID3D12Resource *texture, *upload, *readback;
+    D3D11_RESOURCE_FLAGS flags = { D3D11_BIND_SHADER_RESOURCE };
+    UINT i, y, count = levels * layers, rows[MAX], bad = 0, bad11 = 0;
+    ID3D11Texture2D *wrapped, *staging, *copy;
+    D3D11_MAPPED_SUBRESOURCE map;
+    D3D12_RESOURCE_DESC desc = {0};
+    ID3D11DeviceContext *context;
+    D3D11_TEXTURE2D_DESC desc11;
+    ID3D11On12Device *on12;
+    ID3D11Device *device11;
+    UINT64 sizes[MAX], total;
+    BYTE *in, *out, *zero;
+
+    printf( "-- D3D11On12, %s, %u x %u, %u levels, %u layers\n", name, width, height, levels, layers );
+    if (!hr_ok( "D3D11On12CreateDevice", D3D11On12CreateDevice( (IUnknown *)device, 0, NULL, 0, (IUnknown **)&queue, 1, 0,
+            &device11, &context, NULL ))) return;
+    ID3D11Device_QueryInterface( device11, &IID_ID3D11On12Device, (void **)&on12 );
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = width; desc.Height = height;
+    desc.DepthOrArraySize = layers; desc.MipLevels = levels; desc.SampleDesc.Count = 1; desc.Format = format;
+    if (FAILED(ID3D12Device_CreateCommittedResource( device, &heap, 0, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+            &IID_ID3D12Resource, (void **)&texture )))
+    {
+        printf( "skip  no such D3D12 texture\n" );
+        return;
+    }
+    ID3D12Device_GetCopyableFootprints( device, &desc, 0, count, 0, prints, rows, sizes, &total );
+    upload = create_buffer( D3D12_HEAP_TYPE_UPLOAD, 0, D3D12_RESOURCE_STATE_GENERIC_READ, total );
+    readback = create_buffer( D3D12_HEAP_TYPE_READBACK, 0, D3D12_RESOURCE_STATE_COPY_DEST, total );
+    ID3D12Resource_Map( upload, 0, NULL, (void **)&in );
+    srand( width * 31 + format );
+    for (i = 0; i < total; i++) in[i] = format == DXGI_FORMAT_R32G32B32_FLOAT ? "\0\0\0\x3f"[i & 3] + (i & 3 ? 0 : rand() & 0x7f) : rand();
+    image.pResource = texture; placed.pResource = upload; placed.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    for (i = 0; i < count; i++)
+    {
+        image.SubresourceIndex = i; placed.PlacedFootprint = prints[i];
+        ID3D12GraphicsCommandList_CopyTextureRegion( list, &image, 0, 0, 0, &placed, NULL );
+    }
+    submit();
+    if (!hr_ok( "CreateWrappedResource", ID3D11On12Device_CreateWrappedResource( on12, (IUnknown *)texture, &flags,
+            D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, &IID_ID3D11Texture2D, (void **)&wrapped ))) return;
+    ID3D11On12Device_AcquireWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+
+    ID3D11Texture2D_GetDesc( wrapped, &desc11 );
+    desc11.MiscFlags = 0;
+    hr_ok( "copy", ID3D11Device_CreateTexture2D( device11, &desc11, NULL, &copy ) );
+    desc11.Usage = D3D11_USAGE_STAGING; desc11.BindFlags = 0; desc11.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    hr_ok( "staging", ID3D11Device_CreateTexture2D( device11, &desc11, NULL, &staging ) );
+    ID3D11DeviceContext_CopyResource( context, (ID3D11Resource *)staging, (ID3D11Resource *)wrapped );
+    ID3D11DeviceContext_CopyResource( context, (ID3D11Resource *)copy, (ID3D11Resource *)wrapped );
+    zero = calloc( 1, total );
+    for (i = 0; i < count; i++)
+    {
+        if (!hr_ok( "Map", ID3D11DeviceContext_Map( context, (ID3D11Resource *)staging, i, D3D11_MAP_READ, 0, &map ))) return;
+        for (y = 0; y < rows[i]; y++)
+            if (memcmp( (BYTE *)map.pData + y * map.RowPitch, in + prints[i].Offset + y * prints[i].Footprint.RowPitch, sizes[i] )) bad11++;
+        ID3D11DeviceContext_Unmap( context, (ID3D11Resource *)staging, i );
+        ID3D11DeviceContext_UpdateSubresource( context, (ID3D11Resource *)wrapped, i, NULL, zero, prints[i].Footprint.RowPitch, 0 );
+    }
+    /* the D3D12 side is cleared this way too, or an acquire and release that do nothing would pass */
+    ID3D11On12Device_ReleaseWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+    ID3D11DeviceContext_Flush( context );
+    placed.pResource = readback;
+    for (i = 0; i < count; i++)
+    {
+        image.SubresourceIndex = i; placed.PlacedFootprint = prints[i];
+        ID3D12GraphicsCommandList_CopyTextureRegion( list, &placed, 0, 0, 0, &image, NULL );
+    }
+    barrier( texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST );
+    submit();
+    ID3D12Resource_Map( readback, 0, NULL, (void **)&out );
+    for (i = 0; i < count; i++)
+        for (y = 0; y < rows[i]; y++)
+            if (memcmp( out + prints[i].Offset + y * prints[i].Footprint.RowPitch, zero, sizes[i] )) bad++;
+    check( "rows D3D11 sees wrong", bad11, 0 );
+    check( "rows D3D11 did not clear", bad, 0 );
+
+    ID3D11On12Device_AcquireWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+    ID3D11DeviceContext_CopyResource( context, (ID3D11Resource *)wrapped, (ID3D11Resource *)copy );
+    ID3D11On12Device_ReleaseWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+    ID3D11DeviceContext_Flush( context );
+    for (i = 0; i < count; i++)
+    {
+        image.SubresourceIndex = i; placed.PlacedFootprint = prints[i];
+        ID3D12GraphicsCommandList_CopyTextureRegion( list, &placed, 0, 0, 0, &image, NULL );
+    }
+    submit();
+    for (i = bad = 0; i < count; i++)
+        for (y = 0; y < rows[i]; y++)
+            if (memcmp( out + prints[i].Offset + y * prints[i].Footprint.RowPitch, in + prints[i].Offset + y * prints[i].Footprint.RowPitch, sizes[i] )) bad++;
+    check( "rows D3D12 gets back wrong", bad, 0 );
+    free( zero );
+    ID3D11Texture2D_Release( staging ); ID3D11Texture2D_Release( copy ); ID3D11Texture2D_Release( wrapped );
+    ID3D12Resource_Release( texture ); ID3D12Resource_Release( upload ); ID3D12Resource_Release( readback );
+    ID3D11On12Device_Release( on12 ); ID3D11DeviceContext_Release( context );
+    check( "D3D11 device references left", ID3D11Device_Release( device11 ), 0 );
+}
+
 /* struct wine_composition_frame in dlls/dxgi/compswapchain.c */
 struct frame
 {
@@ -407,7 +677,19 @@ static void test_window( IDXGIFactory4 *factory, BOOL d3d12, DXGI_FORMAT format 
     IDXGISwapChain1_QueryInterface( swapchain1, &IID_IDXGISwapChain3, (void **)&swapchain );
     if (!hr_ok( "CreateVisual", SLOT( interop_device, 6, void *, void ** )( interop_device, &visual ))) return;
     if (!hr_ok( "SetContent", SLOT( visual, 15, void *, void * )( visual, swapchain1 ))) return;
-    if (!hwnd) hwnd = CreateWindowExW( 0, L"STATIC", L"probe-d3d12-composition", WS_POPUP | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, NULL, NULL );
+    if (!hwnd)
+    {
+        DWORD start = GetTickCount();
+        MSG msg;
+
+        hwnd = CreateWindowExW( 0, L"STATIC", L"probe-d3d12-composition", WS_POPUP | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, NULL, NULL );
+        /* the window paints its own background once, which must not land on top of the first frame */
+        while (GetTickCount() - start < 200)
+        {
+            while (PeekMessageW( &msg, NULL, 0, 0, PM_REMOVE )) DispatchMessageW( &msg );
+            Sleep( 5 );
+        }
+    }
     set_target = (void *)GetProcAddress( GetModuleHandleW( L"dcomp.dll" ), "__wine_dcomp_set_target_window" );
     if (!set_target) { failures++; printf( "FAIL  no __wine_dcomp_set_target_window\n" ); return; }
     set_target( hwnd );
@@ -454,6 +736,14 @@ int main( int argc, char **argv )
     test_on12_buffer( "structured, unordered access", D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
             D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16 );
     test_on12_buffer( "no flags", 0, 0, 0 );
+    test_on12_order( width, height );
+    test_on12_format( "BGRA8", DXGI_FORMAT_B8G8R8A8_UNORM, 61, 37, 1, 1 );
+    test_on12_format( "R8", DXGI_FORMAT_R8_UNORM, 13, 7, 3, 2 );
+    test_on12_format( "RGBA16F", DXGI_FORMAT_R16G16B16A16_FLOAT, 67, 33, 7, 1 );
+    test_on12_format( "BC1", DXGI_FORMAT_BC1_UNORM, 60, 36, 6, 3 );
+    test_on12_format( "BC7", DXGI_FORMAT_BC7_UNORM, 64, 64, 3, 1 );
+    /* one row: vkd3d itself cannot copy more of a 12 byte format, whose rows are not a whole number of pixels apart */
+    test_on12_format( "RGB32F, through the CPU", DXGI_FORMAT_R32G32B32_FLOAT, 21, 1, 1, 1 );
     test_swapchain( factory, width, height, count, DXGI_FORMAT_B8G8R8A8_UNORM );
     test_swapchain( factory, width, height, count, DXGI_FORMAT_R8G8B8A8_UNORM );
     RoInitialize( RO_INIT_SINGLETHREADED );

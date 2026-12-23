@@ -15544,3 +15544,45 @@ by itself; no separate browser is needed.
 **Xvfb 26.1 is only 1280x1024 whatever `-screen` says**: its RandR reports one 1280x1024 mode on a disconnected output, so
 Wine caps every window there. `-extension RANDR` gives Wine the real size, but the pointer still stops at 1279,1023 (clicks
 beyond that land on the edge, silently). Use the keyboard there, or shrink the window with `probe-resize.exe`.
+
+## 2026-12-23 (night) - D3D11On12 shares memory on the GPU instead of copying through the CPU
+
+Visualize at 3440x1400, 175 Hz, the 200,000-triangle mesh, same build and view:
+
+| | Frames a second while orbiting | On12 per frame |
+| --- | --- | --- |
+| Copies through the CPU (`WINE_UWP_ON12_CPU_COPY=1`) | 59-61 | 13.3-13.7 ms |
+| Shared memory | 127-167 | 0.1-0.2 ms |
+
+(`docs/screenshots/shapr3d-26.231-visualize-gpu-shared.png`.) In the probe a 1280x800 round trip takes 0.36 ms, was 2.96.
+
+**How.** vkd3d and wined3d are two Vulkan devices in one process. Every wrapped resource gets a buffer in a D3D12 heap that
+both open (`CreateSharedHandle`, an opaque fd through wineserver's d3dkmt objects). Acquire copies D3D12 resource -> buffer
+on the D3D12 queue and buffer -> D3D11 resource in wined3d's command stream; release the other way. Two shared fences
+(timeline semaphores) order the queues, so nothing waits on the CPU. A buffer in between, not one shared image, because the
+two libraries lay out and transition images each in its own way. New: `wined3d/shared_vk.c`, shared heaps and fences in our
+vkd3d, `d3d11/on12.c` rewritten around it.
+
+**It falls back to the CPU** without `VK_KHR_external_memory_fd`/`_semaphore_fd`/`VK_KHR_timeline_semaphore`, with wined3d's
+GL renderer, and per resource for planar formats and R32G32B32. `trace+d3dperf` says which:
+`acquired N resources, M without the CPU, in T ms`.
+
+- **Wine 11.22's wineserver could not hand a shared semaphore to a second device.** `server/d3dkmt.c`'s mutex and sync ops
+  had no `.get_fd`, so importing one failed with `OBJECT_TYPE_MISMATCH` (`VK_ERROR_INVALID_EXTERNAL_HANDLE`), and destroying
+  one leaked its fd. Fixed there, no protocol change. **The new `wineserver` has to be built and installed with the DLLs**;
+  with the old one On12 quietly takes the CPU path.
+- **Checks that can fail.** `probe-d3d12-composition.exe` runs 100 rounds without waiting on a busy queue. Without the
+  D3D11 side's wait 91 of the 100 came out wrong, without the D3D12 queue's wait 14 checks failed; with both, 0. It passes
+  on NVIDIA and AMD (RADV), and with the GL renderer on the CPU path.
+- **The probe's "the window shows the frame" failed now and then (8 of 78 runs, both GPUs), and it was the probe.** Always the
+  first frame, on the D3D11 control: the test's `STATIC` window painted its own background over it. The probe lets the
+  window paint first now: 0 of 81.
+- vkd3d itself cannot copy more than one row of a 12-byte format (R32G32B32), on either path.
+- **GPU memory grows about 64 MB each time a project is opened and left** (1.3 -> 2.0 GB in 14 rounds), and does so on the CPU
+  path too. It is not On12's: wrapped resources go back to 7 every round. `./vramlive.py LOG` shows ~50 MB of textures (14 of
+  2 MB, 11 of 1 MB, ...) staying alive per round on the D3D11 device `windows.ui.xaml.dll` creates, the same set as at
+  start-up. Who holds them, and whether D3D11 versions of the app do the same, is open.
+
+Regressions: `kb` AE 0 0 0, Feedback Hub and PokerAlfie AE 0 against the earlier build, Solitaire reaches its menu with its
+known popup. Calculator AE 0 in 39 of 40 starts; one stayed blank with `loader_section` blocked by `msftedit.dll`'s
+`DllMain`, the start-up wait on the desktop window described in AGENTS.md.

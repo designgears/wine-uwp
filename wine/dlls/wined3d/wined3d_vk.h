@@ -210,6 +210,8 @@ struct wined3d_device_vk;
     VK_DEVICE_EXT_PFN(vkCmdBindTransformFeedbackBuffersEXT) \
     VK_DEVICE_EXT_PFN(vkCmdEndQueryIndexedEXT) \
     VK_DEVICE_EXT_PFN(vkCmdEndTransformFeedbackEXT) \
+    /* VK_KHR_external_semaphore_win32 */ \
+    VK_DEVICE_EXT_PFN(vkImportSemaphoreWin32HandleKHR) \
     /* VK_KHR_swapchain */ \
     VK_DEVICE_PFN(vkAcquireNextImageKHR) \
     VK_DEVICE_PFN(vkCreateSwapchainKHR) \
@@ -260,10 +262,13 @@ enum wined3d_vk_extension
     WINED3D_VK_EXT_SHADER_STENCIL_EXPORT,
     WINED3D_VK_EXT_TRANSFORM_FEEDBACK,
     WINED3D_VK_EXT_VERTEX_ATTRIBUTE_DIVISOR,
+    WINED3D_VK_KHR_EXTERNAL_MEMORY_WIN32,
+    WINED3D_VK_KHR_EXTERNAL_SEMAPHORE_WIN32,
     WINED3D_VK_KHR_MAINTENANCE2,
     WINED3D_VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE,
     WINED3D_VK_KHR_SAMPLER_YCBCR_CONVERSION,
     WINED3D_VK_KHR_SHADER_DRAW_PARAMETERS,
+    WINED3D_VK_KHR_TIMELINE_SEMAPHORE,
     WINED3D_VK_KHR_VIDEO_DECODE_H264,
     WINED3D_VK_KHR_VIDEO_QUEUE,
 
@@ -709,10 +714,12 @@ struct wined3d_context_vk
     /* Number of draw or dispatch calls that have been recorded into the
      * current command buffer. */
     unsigned int command_buffer_work_count;
-    /* Semaphores that the current command buffer must wait on. */
+    /* Semaphores that the current command buffer must wait on. The values are
+     * for timeline semaphores, and ignored for binary ones. */
     VkSemaphore *wait_semaphores;
     VkPipelineStageFlags *wait_stages;
-    SIZE_T wait_semaphore_count, wait_semaphores_size, wait_stages_size;
+    uint64_t *wait_values;
+    SIZE_T wait_semaphore_count, wait_semaphores_size, wait_stages_size, wait_values_size;
 
     struct
     {
@@ -816,6 +823,10 @@ void wined3d_context_vk_image_barrier(struct wined3d_context_vk *context_vk,
         VkImageLayout new_layout, VkImage image, const VkImageSubresourceRange *range);
 HRESULT wined3d_context_vk_init(struct wined3d_context_vk *context_vk,
         struct wined3d_swapchain *swapchain);
+void wined3d_context_vk_add_wait_semaphore(struct wined3d_context_vk *context_vk,
+        VkSemaphore vk_semaphore, VkPipelineStageFlags stage, uint64_t value);
+void wined3d_context_vk_submit_timeline(struct wined3d_context_vk *context_vk,
+        VkSemaphore vk_semaphore, uint64_t value);
 void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context_vk,
         unsigned int wait_semaphore_count, const VkSemaphore *wait_semaphores, const VkPipelineStageFlags *wait_stages,
         unsigned int signal_semaphore_count, const VkSemaphore *signal_semaphores);

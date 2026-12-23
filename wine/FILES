@@ -552,3 +552,12 @@ dlls/windows.devices.enumeration/classes.idl
 dlls/windows.devices.enumeration/Makefile.in
 dlls/windows.devices.enumeration/private.h
 include/windows.devices.enumeration.idl
+dlls/wined3d/decoder.c
+dlls/wined3d/Makefile.in
+dlls/wined3d/shared_vk.c
+dlls/wined3d/wined3d.spec
+include/wine/wined3d.h
+libs/vkd3d/libs/vkd3d/device.c
+libs/vkd3d/libs/vkd3d/resource.c
+libs/vkd3d/libs/vkd3d/vulkan_procs.h
+server/d3dkmt.c

@@ -124,6 +124,10 @@ struct vkd3d_vulkan_info
     /* KHR device extensions */
     bool KHR_dedicated_allocation;
     bool KHR_draw_indirect_count;
+    bool KHR_external_memory;
+    bool KHR_external_memory_win32;
+    bool KHR_external_semaphore;
+    bool KHR_external_semaphore_win32;
     bool KHR_get_memory_requirements2;
     bool KHR_image_format_list;
     bool KHR_maintenance3;
@@ -416,6 +420,9 @@ struct d3d12_fence
     size_t events_size;
     size_t event_count;
 
+    /* The semaphore of a shared fence can be opened by another device, so its physical value is
+     * the fence's value, and it may be signalled from outside. */
+    bool is_shared;
     VkSemaphore timeline_semaphore;
     uint64_t timeline_value;
     uint64_t pending_timeline_value;
@@ -437,8 +444,10 @@ HRESULT d3d12_fence_create(struct d3d12_device *device, uint64_t initial_value,
         D3D12_FENCE_FLAGS flags, struct d3d12_fence **fence);
 struct d3d12_fence *unsafe_impl_from_ID3D12Fence(ID3D12Fence *iface);
 
+HRESULT d3d12_fence_create_shared_handle(struct d3d12_fence *fence, HANDLE *handle);
+
 VkResult vkd3d_create_timeline_semaphore(const struct d3d12_device *device, uint64_t initial_value,
-        VkSemaphore *timeline_semaphore);
+        bool shared, VkSemaphore *timeline_semaphore);
 
 /* ID3D12Heap */
 struct d3d12_heap
@@ -465,6 +474,7 @@ struct d3d12_heap
 HRESULT d3d12_heap_create(struct d3d12_device *device, const D3D12_HEAP_DESC *desc,
         const struct d3d12_resource *resource, ID3D12ProtectedResourceSession *protected_session, struct d3d12_heap **heap);
 struct d3d12_heap *unsafe_impl_from_ID3D12Heap(ID3D12Heap *iface);
+HRESULT d3d12_heap_create_shared_handle(struct d3d12_heap *heap, HANDLE *handle);
 
 #define VKD3D_RESOURCE_PUBLIC_FLAGS \
         (VKD3D_RESOURCE_INITIAL_STATE_TRANSITION | VKD3D_RESOURCE_PRESENT_STATE_TRANSITION)

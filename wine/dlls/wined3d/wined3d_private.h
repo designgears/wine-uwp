@@ -2628,6 +2628,7 @@ struct wined3d_adapter
     const struct wined3d_adapter_ops *adapter_ops;
 };
 
+bool wined3d_adapter_is_vk(const struct wined3d_adapter *adapter);
 BOOL wined3d_adapter_init(struct wined3d_adapter *adapter, unsigned int ordinal, const LUID *luid,
         const struct wined3d_adapter_ops *adapter_ops);
 void wined3d_adapter_cleanup(struct wined3d_adapter *adapter);
@@ -3771,6 +3772,12 @@ void wined3d_device_context_emit_blt_sub_resource(struct wined3d_device_context 
 void wined3d_device_context_emit_clear_rendertarget_view(struct wined3d_device_context *context,
         struct wined3d_rendertarget_view *view, const RECT *rect, unsigned int flags,
         const struct wined3d_color *color, float depth, unsigned int stencil);
+void wined3d_shared_buffer_vk_copy(struct wined3d_shared_buffer *buffer, struct wined3d_context *context,
+        struct wined3d_resource *resource, unsigned int sub_resource_idx,
+        const struct wined3d_shared_buffer_layout *layout, bool to_shared);
+void wined3d_shared_fence_vk_signal(struct wined3d_shared_fence *fence, struct wined3d_context *context, uint64_t value);
+void wined3d_shared_fence_vk_wait(struct wined3d_shared_fence *fence, struct wined3d_context *context, uint64_t value);
+
 void wined3d_device_context_emit_copy_uav_counter(struct wined3d_device_context *context,
         struct wined3d_buffer *dst_buffer, unsigned int offset,
         struct wined3d_unordered_access_view *uav);

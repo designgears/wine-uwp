@@ -1,10 +1,10 @@
 Vendored from the Wine checkout at $WINE_SRC.
 
-  wine HEAD:     cfc46d45ffc958cc9a96e21c86c38fb315d406b5
-                 d3d11, wined3d: D3D11On12 wraps buffers; read buffers back through cached memory.
+  wine HEAD:     3da088bc93119202292f2bfda520a40ac76e2b23
+                 d3d11, wined3d, vkd3d, server: D3D11On12 shares memory on the GPU instead of copying through the CPU.
   upstream base: 9f8c4ae4d35c7ff4153267aba9618c026f5f5583
                  Release 11.22. (2026-11-13)
-  captured:      2026-12-23T12:27:21Z
+  captured:      2026-12-23T13:06:06Z
 
 wine/FILES lists every file in that tree this project has changed. The only things left
 out are generated: autom4te.cache/, the generated configure, and *~ / *.orig / *.rej.
