@@ -15471,3 +15471,40 @@ Two things that cost time: **Wine buffers debug output**, so a BP hit count read
 a fresh test prefix stops at the Mono/Gecko install dialog**: use `WINEDLLOVERRIDES="mscoree=;mshtml="` as
 `new-prefix.sh` does, or a test run waits for nothing until it is killed. `mf_test.exe` with no argument runs every
 subtest and one of them hangs here; name the subtest (`mf_test.exe mf`).
+
+## 2026-12-23 - Shapr3D 26.231 starts on Direct3D 12, up to its sign-in screen: composition swap chains on a command queue, D3D11On12 (issue #13)
+
+Shapr3D 26.220 and later refuse to run without Direct3D 12. Tested with 26.231.12704.0 from the vendor's
+`.appinstaller`. On the unmodified build it stops with "doesn't support DirectX 12"
+(`docs/screenshots/shapr3d-26.231-directx12-refused.png`). Two things were missing, one behind the other:
+
+1. **`CreateSwapChainForComposition` took only a D3D11 device.** With D3D12 the "device" is an `ID3D12CommandQueue`.
+   `dxgi/compswapchain.c` now makes such a swap chain: committed resources in PRESENT state, a back buffer index that
+   moves with every Present, and per Present a copy on the application's queue into one of four mapped readback buffers.
+   dcomp takes the newest finished one through a private interface (`IID_wine_composition_frames`, `LockFrame` /
+   `UnlockFrame`) in the same readback job the D3D11 path uses, BGRA8 and RGBA8. Only public D3D12 interfaces, so
+   vkd3d and vkd3d-proton should both do (only our vkd3d was run).
+2. **`D3D11On12CreateDevice` was a stub**, and the app aborts without it (`Shapr.Native.dll+0x192e2d`). New
+   `d3d11/on12.c`: an ordinary wined3d device on the same adapter (by LUID); a wrapped resource is a D3D11 texture of its
+   own, `AcquireWrappedResources` copies D3D12 -> D3D11 and `ReleaseWrappedResources` back, through the CPU, with the
+   state transitions the caller asked for. 2.6 ms for a 64x32 pair, 5.2 ms at 1280x800. Single-sampled 2D textures only;
+   `UnwrapUnderlyingResource` / `ReturnUnderlyingResource` are FIXMEs. `trace+d3dperf` times every copy.
+
+Verified: the sign-in screen (`docs/screenshots/shapr3d-26.231-d3d12-sign-in.png`) in 3-5 s in 7 of 7 starts, its
+language list opens, Log In hands out the browser URL. `probes/probe-d3d12-composition.c`: pixels through On12 both ways
+with Direct2D drawing in between, the swap chain's frames in both formats, and D3D12 frames from a dcomp visual to the
+window's pixels, with a D3D11 swap chain as the control; 0 failures. All 156 of the app's shaders
+(`Renderer/*.cso`, DXBC shader model 5.1, no DXIL) compile with our vkd3d-shader and pass `spirv-val`.
+
+**Not verified: the viewport.** The sign-in screen's swap chain stays 1x1 and nothing calls Acquire/Release there, so
+modelling, frame rate and On12's cost in the app need a signed-in account (reCAPTCHA, a human).
+
+Regressions, old build against new in reflinked prefixes: Calculator AE 0 (and AE 0 to the repository's baseline),
+Feedback Hub AE 0 (899 colours), PokerAlfie the same colour count, Solitaire reaches its menu on both. Media Player
+is blank with 2 fail-fasts on this machine with the *old* build too: not looked into.
+
+**A blank page that was the test's fault.** After installing the other apps into the same data directory every Shapr3D
+start showed the page background and nothing on it, and Calculator, Feedback Hub and Media Player were blank on both
+builds. `wineuwp-launch --defaults` (what `run.sh` uses) puts *every* framework beside the stage on `WINEPATH`, and
+Media Player had brought WinUI 2.4: a WinUI 2.8 app then got the 2.4 `Microsoft.UI.Xaml.dll`. Found by giving copies of
+the stage different framework sets. An installed app's `launch.env` names its own frameworks and is not affected.

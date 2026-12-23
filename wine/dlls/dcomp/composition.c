@@ -4213,6 +4213,7 @@ struct drawing_surface
     /* CreateCompositionSurfaceForSwapChain: the texture is the swap chain's buffer 0, refreshed
      * whenever the present count moves (the app renders on its own device). */
     IDXGISwapChain *swapchain;
+    void *frames;               /* a D3D12 swap chain's wine_composition_frames, else NULL */
     UINT presented;
     ID3D11Texture2D *staging;   /* readback copy of the texture, kept for a surface read back again and again */
     ULONGLONG staging_used;     /* tick of the last single read-back */
@@ -4241,6 +4242,26 @@ struct drawing_surface
      * and the D2D context are created on it. NULL for both: interop_d3d_device and interop_d2d_device. */
     ID3D11Device *d3d_device;
     ID2D1Device *d2d_device;
+};
+
+/* Wine-private, on D3D12 composition swap chains: the newest presented frame in mapped memory. The same declaration
+ * is in dxgi/compswapchain.c. */
+static const GUID IID_wine_composition_frames = {0x7c1f0a55, 0x2b9e, 0x4d0b, {0xa6, 0x53, 0x8e, 0x14, 0xd7, 0x90, 0x3c, 0x62}};
+struct wine_composition_frame
+{
+    const void *bits;
+    UINT pitch, width, height;
+    DXGI_FORMAT format;
+    UINT count;     /* the present count it belongs to */
+    UINT slot;
+};
+struct wine_composition_frames_vtbl
+{
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *iface, REFIID riid, void **object);
+    ULONG (STDMETHODCALLTYPE *AddRef)(void *iface);
+    ULONG (STDMETHODCALLTYPE *Release)(void *iface);
+    HRESULT (STDMETHODCALLTYPE *LockFrame)(void *iface, struct wine_composition_frame *frame);
+    void (STDMETHODCALLTYPE *UnlockFrame)(void *iface, UINT slot);
 };
 
 static struct drawing_surface **swapchain_surfaces;
@@ -4301,6 +4322,82 @@ static BOOL copy_rows_opaque( BYTE *dst, const BYTE *src, UINT pitch, UINT width
     return _mm_movemask_epi8( _mm_cmpeq_epi32( all, alpha ) ) == 0xffff && (tail & 0xff000000) == 0xff000000;
 }
 
+/* The same for DXGI_FORMAT_R8G8B8A8_UNORM: red and blue change places on the way. */
+static BOOL copy_rows_opaque_rgba( BYTE *dst, const BYTE *src, UINT pitch, UINT width, UINT height )
+{
+    const __m128i alpha = _mm_set1_epi32( 0xff000000 ), ga = _mm_set1_epi32( 0xff00ff00 ), low = _mm_set1_epi32( 0xff );
+    __m128i all = alpha;
+    UINT row, x, tail = 0xff000000;
+
+    for (row = 0; row < height; row++)
+    {
+        const UINT *in = (const UINT *)(src + (size_t)row * pitch);
+        UINT *out = (UINT *)(dst + (size_t)row * width * 4);
+
+        for (x = 0; x + 4 <= width; x += 4)
+        {
+            __m128i v = _mm_loadu_si128( (const __m128i *)(in + x) );
+            __m128i r = _mm_slli_epi32( _mm_and_si128( v, low ), 16 );
+            __m128i b = _mm_and_si128( _mm_srli_epi32( v, 16 ), low );
+            _mm_storeu_si128( (__m128i *)(out + x), _mm_or_si128( _mm_and_si128( v, ga ), _mm_or_si128( r, b ) ) );
+            all = _mm_and_si128( all, v );
+        }
+        for (; x < width; x++)
+        {
+            UINT v = in[x];
+            out[x] = (v & 0xff00ff00) | (v & 0xff) << 16 | (v >> 16 & 0xff);
+            tail &= v;
+        }
+    }
+    all = _mm_and_si128( all, alpha );
+    return _mm_movemask_epi8( _mm_cmpeq_epi32( all, alpha ) ) == 0xffff && (tail & 0xff000000) == 0xff000000;
+}
+
+/* Make back_cache fit a frame of that size. */
+static BOOL surface_ensure_back_cache( struct drawing_surface *surface, UINT width, UINT height )
+{
+    if (surface->back_cache && (surface->back_w != width || surface->back_h != height))
+    {
+        /* retired, not deleted: the UI thread may have swapped this buffer out of the front only
+         * after emitting an OP_BLEND into it, and that frame may still be rasterizing. Deleting it
+         * here crashed Shapr3D in raster_blend when the viewport changed size during an import. */
+        if (surface->back_dib) retire_bitmap( surface->back_dib );
+        else free( surface->back_cache );
+        surface->back_cache = NULL;
+        surface->back_dib = NULL;
+    }
+    if (!surface->back_cache && surface_alloc_cache( width, height, 4, &surface->back_cache, &surface->back_dib ))
+    {
+        surface->back_w = width;
+        surface->back_h = height;
+    }
+    return surface->back_cache != NULL;
+}
+
+/* A D3D12 frame: dxgi had the application's queue copy it into readback memory, so there is nothing to submit here. */
+static BOOL read_d3d12_frame( struct drawing_surface *surface, UINT *count )
+{
+    const struct wine_composition_frames_vtbl *vtbl = *(const struct wine_composition_frames_vtbl **)surface->frames;
+    struct wine_composition_frame frame;
+    BOOL ok = FALSE;
+
+    if (FAILED( vtbl->LockFrame( surface->frames, &frame ) )) return FALSE;
+    *count = frame.count;
+    if (frame.format != DXGI_FORMAT_B8G8R8A8_UNORM && frame.format != DXGI_FORMAT_R8G8B8A8_UNORM)
+    {
+        static LONG once;
+        if (!InterlockedExchange( &once, 1 )) FIXME( "swap chain format %u is not shown.\n", frame.format );
+    }
+    else if (surface_ensure_back_cache( surface, frame.width, frame.height ))
+    {
+        surface->back_opaque = (frame.format == DXGI_FORMAT_B8G8R8A8_UNORM ? copy_rows_opaque : copy_rows_opaque_rgba)
+                               ( surface->back_cache, frame.bits, frame.pitch, frame.width, frame.height );
+        ok = TRUE;
+    }
+    vtbl->UnlockFrame( surface->frames, frame.slot );
+    return ok;
+}
+
 static void CALLBACK swapchain_readback_job( PTP_CALLBACK_INSTANCE instance, void *arg )
 {
     struct drawing_surface *surface = arg;
@@ -4316,6 +4413,11 @@ static void CALLBACK swapchain_readback_job( PTP_CALLBACK_INSTANCE instance, voi
 
     QueryPerformanceCounter( &rb_start );
     count = surface->readback_target;
+    if (surface->frames)
+    {
+        ok = read_d3d12_frame( surface, &count );
+        goto done;
+    }
     /* Prefer our swap chain's snapshot of that frame (see dxgi/compswapchain.c): buffer 0 may
      * already hold half of the next one. */
     if (FAILED( IDXGISwapChain_GetBuffer( surface->swapchain, 0x80000000 | (count & 1), &IID_ID3D11Texture2D, (void **)&texture ) ) &&
@@ -4346,22 +4448,7 @@ static void CALLBACK swapchain_readback_job( PTP_CALLBACK_INSTANCE instance, voi
         if (FAILED( ID3D11Device_CreateTexture2D( device, &staging_desc, NULL, &surface->worker_staging ) ))
             surface->worker_staging = NULL;
     }
-    if (surface->back_cache && (surface->back_w != desc.Width || surface->back_h != desc.Height))
-    {
-        /* retired, not deleted: the UI thread may have swapped this buffer out of the front only
-         * after emitting an OP_BLEND into it, and that frame may still be rasterizing. Deleting it
-         * here crashed Shapr3D in raster_blend when the viewport changed size during an import. */
-        if (surface->back_dib) retire_bitmap( surface->back_dib );
-        else free( surface->back_cache );
-        surface->back_cache = NULL;
-        surface->back_dib = NULL;
-    }
-    if (!surface->back_cache && surface_alloc_cache( desc.Width, desc.Height, 4, &surface->back_cache, &surface->back_dib ))
-    {
-        surface->back_w = desc.Width;
-        surface->back_h = desc.Height;
-    }
-    if (surface->worker_staging && surface->back_cache && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
+    if (surface_ensure_back_cache( surface, desc.Width, desc.Height ) && surface->worker_staging && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
     {
         ID3D11Device_GetImmediateContext( device, &context );
         ID3D11DeviceContext_CopyResource( context, (ID3D11Resource *)surface->worker_staging, (ID3D11Resource *)texture );
@@ -4399,6 +4486,7 @@ static void CALLBACK swapchain_readback_job( PTP_CALLBACK_INSTANCE instance, voi
     ID3D11Device_Release( device );
     ID3D11Texture2D_Release( texture );
 
+done:
     EnterCriticalSection( &swapchain_cs );
     QueryPerformanceCounter( &rb_end );
     QueryPerformanceFrequency( &rb_freq );
@@ -19821,6 +19909,7 @@ static HRESULT create_swapchain_surface( IUnknown *swapchain, void **result )
     surface = CONTAINING_RECORD( *result, struct drawing_surface, vtbl );
     surface->kind = "swapchain surface";
     surface->swapchain = chain;
+    if (FAILED( IDXGISwapChain_QueryInterface( chain, &IID_wine_composition_frames, &surface->frames ) )) surface->frames = NULL;
     surface->presented = ~0u;
     EnterCriticalSection( &swapchain_cs );
     if ((swapchain_surfaces = (realloc)( swapchain_surfaces, (swapchain_surface_count + 1) * sizeof(*swapchain_surfaces) )))

@@ -31,6 +31,7 @@
 
 #include "dxgi1_6.h"
 #include "d3d11_4.h"
+#include "d3d11on12.h"
 #ifdef D3D11_INIT_GUID
 #include "initguid.h"
 #endif
@@ -582,6 +583,8 @@ struct d3d_device
     IWineDXGIDeviceParent IWineDXGIDeviceParent_iface;
     ID3D11VideoDevice1 ID3D11VideoDevice1_iface;
     IUnknown xaml_d3d_iface;
+    ID3D11On12Device2 ID3D11On12Device2_iface;    /* only with on12 */
+    struct d3d11on12 *on12;     /* made by D3D11On12CreateDevice, see on12.c */
     IUnknown *outer_unk;
     LONG refcount;
 
@@ -603,6 +606,11 @@ struct d3d_device
     SIZE_T context_states_size;
     SIZE_T context_state_count;
 };
+
+HRESULT d3d11on12_create(IUnknown *device, IUnknown *queue, struct d3d11on12 **out);
+void d3d11on12_destroy(struct d3d11on12 *on12);
+IDXGIAdapter *d3d11on12_get_adapter(struct d3d11on12 *on12);
+void d3d11on12_attach(struct d3d_device *device, struct d3d11on12 *on12);
 
 struct d3d11_command_list
 {

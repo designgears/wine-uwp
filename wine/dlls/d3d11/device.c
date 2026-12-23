@@ -5774,6 +5774,12 @@ static HRESULT STDMETHODCALLTYPE d3d_device_inner_QueryInterface(IUnknown *iface
     {
         *out = &device->xaml_d3d_iface;
     }
+    else if (device->on12 && (IsEqualGUID(riid, &IID_ID3D11On12Device)
+            || IsEqualGUID(riid, &IID_ID3D11On12Device1)
+            || IsEqualGUID(riid, &IID_ID3D11On12Device2)))
+    {
+        *out = &device->ID3D11On12Device2_iface;
+    }
     else
     {
         WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(riid));
@@ -5806,6 +5812,7 @@ static ULONG STDMETHODCALLTYPE d3d_device_inner_Release(IUnknown *iface)
     if (!refcount)
     {
         TRACE_(d3dperf)("device %p destroyed, thread %04lx.\n", device, GetCurrentThreadId());
+        d3d11on12_destroy(device->on12);
         if (device->state)
             d3d_device_context_state_private_release(device->state);
         for (i = 0; i < device->context_state_count; ++i)
