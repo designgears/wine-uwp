@@ -15586,3 +15586,11 @@ GL renderer, and per resource for planar formats and R32G32B32. `trace+d3dperf` 
 Regressions: `kb` AE 0 0 0, Feedback Hub and PokerAlfie AE 0 against the earlier build, Solitaire reaches its menu with its
 known popup. Calculator AE 0 in 39 of 40 starts; one stayed blank with `loader_section` blocked by `msftedit.dll`'s
 `DllMain`, the start-up wait on the desktop window described in AGENTS.md.
+
+**The normal build has it since 12-23** (`~/src/wine-build`, wineserver included; `wine.inf` did not change, so no prefix
+update). A rebuild without a prefix update leaves the prefix's `system32`/`syswow64` copies of the old builtins behind: 143
+files were replaced where they were byte-identical to the previous build. On it Visualize orbits at 141-164 frames a second,
+every resource shared, and PokerAlfie is AE 0.
+
+Open: the first time Visualize opens after a start, the "Used Materials" swatch stays plain grey; leaving and opening it again
+shows it. The CPU path does the same.
