@@ -19,11 +19,13 @@ WINE_DEFAULT_DEBUG_CHANNEL(wineuwp);
 static const GUID core_window_interop_iid =
     {0x45d64a29, 0xa63e, 0x4cb6, {0xb4, 0x98, 0x57, 0x81, 0xd2, 0x98, 0xcb, 0x4f}};
 
-/* Replace one entry of a COM vtable that lives in module's image. */
+/* Replace one entry of a COM vtable that lives in module's image; on failure the table is as it was. */
 static HRESULT redirect_slot( HMODULE module, void **slot, void *func, void **original )
 {
     HMODULE owner;
     DWORD protect, unused;
+    HRESULT hr;
+    void *prev;
 
     if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             (const WCHAR *)slot, &owner ) || owner != module)
@@ -31,10 +33,13 @@ static HRESULT redirect_slot( HMODULE module, void **slot, void *func, void **or
     if (!VirtualProtect( slot, sizeof(*slot), PAGE_READWRITE, &protect )) return HRESULT_FROM_WIN32( GetLastError() );
     /* the replacement can run as soon as it is in the table, and needs the original */
     if (original) *original = *slot;
-    InterlockedExchangePointer( slot, func );
+    prev = InterlockedExchangePointer( slot, func );
+    if (VirtualProtect( slot, sizeof(*slot), protect, &unused )) return S_OK;
+    hr = HRESULT_FROM_WIN32( GetLastError() );
+    InterlockedExchangePointer( slot, prev );
     if (!VirtualProtect( slot, sizeof(*slot), protect, &unused ))
         ERR( "could not restore DXGI table protection, error %lu\n", GetLastError() );
-    return S_OK;
+    return hr;
 }
 
 /* A CoreWindow belongs to the app's view thread, while games present, and answer a size change, from a render
@@ -56,14 +61,23 @@ static HWND foreign_core_window( IDXGISwapChain1 *swapchain )
     return hwnd;
 }
 
-/* Full screen is the view's to change (TryEnterFullScreenMode, see set_full_screen); the swap chain stays windowed. */
+/* Full screen is the view's to change (TryEnterFullScreenMode, see set_full_screen), so entering it from another thread
+ * is refused with an answer DXGI documents. Leaving is DXVK's to do when the swap chain is in full screen: the
+ * window's own thread can have entered it. */
 static HRESULT WINAPI core_window_set_fullscreen_state( IDXGISwapChain1 *swapchain, BOOL fullscreen, IDXGIOutput *target )
 {
     HWND hwnd = foreign_core_window( swapchain );
 
     if (!hwnd) return swapchain_set_fullscreen_state( swapchain, fullscreen, target );
-    TRACE( "window %p, fullscreen %d: left to the view\n", hwnd, fullscreen );
-    return fullscreen ? DXGI_ERROR_NOT_CURRENTLY_AVAILABLE : S_OK;
+    if (!fullscreen)
+    {
+        BOOL current = FALSE;
+
+        if (FAILED(IDXGISwapChain1_GetFullscreenState( swapchain, &current, NULL )) || !current) return S_OK;
+        return swapchain_set_fullscreen_state( swapchain, FALSE, target );
+    }
+    TRACE( "window %p: full screen left to the view\n", hwnd );
+    return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
 }
 
 static HRESULT WINAPI core_window_resize_target( IDXGISwapChain1 *swapchain, const DXGI_MODE_DESC *mode )

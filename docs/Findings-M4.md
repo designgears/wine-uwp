@@ -15613,7 +15613,7 @@ chain resize (GPU at 0 %); not investigated further. With DXVK's dxgi and vkd3d-
   fences are bare timeline semaphores, but the rewind itself was not traced here.
 
 With both, the game starts in full screen at 1920x1200 and keeps rendering at its title screen (over a minute, GPU 90-98 %);
-the same settings file hung without the second. `stage/spartauwp/local.env`:
+the same settings file hung without the second. `stage/spartauwp/local.env` (now `profiles/Microsoft.SpartaUWP_8wekyb3d8bbwe.env`):
 
     WINE_UWP_DXVK_COREWINDOW=1
     WINEDLLOVERRIDES+=d3d11,d3d12,d3d12core,dxgi=n
@@ -15623,3 +15623,23 @@ the same settings file hung without the second. `stage/spartauwp/local.env`:
 DXVK (Forza Horizon 3, Minecraft). The campaign starts and plays (user report); its first load is long.
 Separately, at start `Microsoft.Xbox.ChatAudio.dll` faulted on a NULL `MainView.CoreWindow`: combase's view lookup gave up
 after 1000 ms, and took about 1.1 s in one trace. A longer timeout avoids it; not part of this change.
+
+**Review of the change (same day, RTX 5090, stock DXVK 3.1.1, Xvfb).** `probes/probe-corewindow-fullscreen.c` stands in for
+the game: the main thread owns a CoreWindow-class window, a second thread the swap chain. Without the change `ResizeTarget` and
+`SetFullscreenState(TRUE)` from the second thread never return while the first waits for it; with it they do, and the resize
+arrives once the window's thread handles messages. The probe found two defects in the first version:
+
+- `SetFullscreenState(FALSE)` from the render thread answered S_OK without leaving a full screen the window's own thread had
+  entered (it worked before). It goes to DXVK now whenever the swap chain is in full screen.
+- A resize still queued when the view entered full screen was applied afterwards and left a 1032x634 borderless window in the
+  corner. `set_full_screen` handles queued sent messages before it takes the frame off.
+
+`tests/test_dxgi_corewindow.py` covers the two methods as well. It also showed that the refactored vtable helper had lost the
+undo for a page protection that can't be restored; that is back.
+
+**Minecraft is not affected.** 1.21.51 goes full screen through the view (F11: `put_SuppressSystemOverlays` 0 and 3), not through
+the swap chain, and F11 there and back works with DXVK (`docs/screenshots/minecraft-uwp-full-screen-f11.png`, at its welcome
+page). Calculator AE 0, `kb` 0/0/0, Feedback Hub 899 and Solitaire's menu are as before. Media Player stayed blank in this test
+setup with and without the change, so it says nothing here. Still untested: Forza Horizon 3 (a game that asks the swap chain for
+full screen from its render thread is now refused, where DXVK used to do it if the view thread was handling messages), and Gears
+itself with the review's changes.

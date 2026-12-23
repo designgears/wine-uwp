@@ -108,6 +108,8 @@ Supply the application's vkd3d-proton runtime separately. The existing
 references, null arguments, and dummy-composition ResizeBuffers1. Its header lists
 the compile command and baseline/adapter invocations. Run it in a separate prefix
 with stock DLLs beside the executable and native DXGI/D3D12 overrides.
+`probes/probe-corewindow-fullscreen.c` (built by `probes/build-corewindow-fullscreen.sh`) checks ResizeTarget and
+SetFullscreenState from a render thread while the window's thread waits for it.
 `tests/test_dxgi_corewindow.py` separately checks forwarding and installation errors
 under ASan/UBSan with mocked COM and Win32 calls. Host checks alone do not establish
 Wine ABI or application compatibility.
