@@ -15620,6 +15620,6 @@ the same settings file hung without the second. `stage/spartauwp/local.env`:
     VKD3D_CONFIG=ignore_shared_fence
 
 **Open.** Switching between windowed and full screen from the game's menu is untested, as are other CoreWindow games on
-DXVK (Forza Horizon 3, Minecraft). Starting a campaign was reported to load forever with this setup; cause unknown.
+DXVK (Forza Horizon 3, Minecraft). The campaign starts and plays (user report); its first load is long.
 Separately, at start `Microsoft.Xbox.ChatAudio.dll` faulted on a NULL `MainView.CoreWindow`: combase's view lookup gave up
 after 1000 ms, and took about 1.1 s in one trace. A longer timeout avoids it; not part of this change.
