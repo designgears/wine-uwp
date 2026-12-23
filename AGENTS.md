@@ -130,6 +130,10 @@ that were ours; the Calculator tree is no longer involved.
   ("Package exe running outside of a package"). `spawn_process` now copies those from the block into the child's host
   environment (`sync_unix_env`), and the old per-exe `AppDefaults` workaround is not needed.
 - **Never push.** Commit freely; pushing is the user's call.
+- **Every release has a change log.** Tag with `git tag -a vYYYY.MM.DD -F notes.txt`: the first line is
+  `wine-uwp vYYYY.MM.DD: SUMMARY`, then a blank line and a Markdown list of what changed for users since the last tag
+  (`git log LAST..HEAD`), with what is untested. `release.yml` puts that list on the release, above GitHub's list of merged
+  pull requests. No headings in it: git drops lines that start with `#`. A second release on one day gets `.1`.
 - **Nothing of Microsoft's goes into git, and nothing of Shapr3D's product goes into this repo.** No Windows DLLs, app
   packages or their payload (Calculator, Media Player, Solitaire... live only in gitignored `uwp-bin/`), no Windows
   fonts, images or metadata: `check-clean.sh` enforces it. The Shapr3D product - the Slint installer, the AppImage and the Flatpak

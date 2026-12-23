@@ -1,6 +1,9 @@
 # Builds the wine-uwp runtime (packaging/build-dist.sh) and, for a tag, publishes it as a release:
 #
-#   git tag v2026.11.12 && git push origin v2026.11.12
+#   git tag -a v2026.11.12 -F notes.txt && git push origin v2026.11.12
+#
+# notes.txt is "wine-uwp v2026.11.12: SUMMARY", a blank line, then the change log as a Markdown list. The release shows that
+# list, then GitHub's list of the pull requests merged since the last release (all there is for a tag without a message).
 #
 # The release gets wine-uwp-x86_64.tar.xz (the tree build-dist.sh makes, as wine-uwp/) and its .sha256, so
 # https://github.com/OWNER/wine-uwp/releases/latest/download/wine-uwp-x86_64.tar.xz is always the newest one.
@@ -136,7 +139,16 @@ jobs:
         run: |
           cd dist
           sha256sum -c wine-uwp-x86_64.tar.xz.sha256
+          # the change log: the tag's message after its first line, read from the API because this job has no checkout
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+          changes=
+          [ "$type" != tag ] || changes=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message | sed 1d)
+          {
+            if [ -n "$changes" ]; then printf '## Changes\n%s\n\n' "$changes"; fi
+            echo "## Install"
+            echo "wine-uwp runtime built from $(cat commit.txt) (Wine $WINE_VERSION + this repository's changes), x86_64 Linux, 32- and 64-bit Windows programs (WoW64; no 32-bit Linux libraries needed). Unpack with \`tar -xf wine-uwp-x86_64.tar.xz -C ~/.local/opt\`, then see README.md (\"Using it\"). No Microsoft files are included."
+            echo
+          } > notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "wine-uwp $GITHUB_REF_NAME" \
-            --notes "wine-uwp runtime built from $(cat commit.txt) (Wine $WINE_VERSION + this repository's changes), x86_64 Linux, 32- and 64-bit Windows programs (WoW64; no 32-bit Linux libraries needed). Unpack with \`tar -xf wine-uwp-x86_64.tar.xz -C ~/.local/opt\`, then see README.md (\"Using it\"). No Microsoft files are included." \
+            --title "wine-uwp $GITHUB_REF_NAME" --notes-file notes.md --generate-notes \
             wine-uwp-x86_64.tar.xz wine-uwp-x86_64.tar.xz.sha256
