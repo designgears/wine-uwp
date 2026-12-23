@@ -15471,3 +15471,126 @@ Two things that cost time: **Wine buffers debug output**, so a BP hit count read
 a fresh test prefix stops at the Mono/Gecko install dialog**: use `WINEDLLOVERRIDES="mscoree=;mshtml="` as
 `new-prefix.sh` does, or a test run waits for nothing until it is killed. `mf_test.exe` with no argument runs every
 subtest and one of them hangs here; name the subtest (`mf_test.exe mf`).
+
+## 2026-12-23 - Shapr3D 26.231 starts on Direct3D 12, up to its sign-in screen: composition swap chains on a command queue, D3D11On12 (issue #13)
+
+Shapr3D 26.220 and later refuse to run without Direct3D 12. Tested with 26.231.12704.0 from the vendor's
+`.appinstaller`. On the unmodified build it stops with "doesn't support DirectX 12"
+(`docs/screenshots/shapr3d-26.231-directx12-refused.png`). Two things were missing, one behind the other:
+
+1. **`CreateSwapChainForComposition` took only a D3D11 device.** With D3D12 the "device" is an `ID3D12CommandQueue`.
+   `dxgi/compswapchain.c` now makes such a swap chain: committed resources in PRESENT state, a back buffer index that
+   moves with every Present, and per Present a copy on the application's queue into one of four mapped readback buffers.
+   dcomp takes the newest finished one through a private interface (`IID_wine_composition_frames`, `LockFrame` /
+   `UnlockFrame`) in the same readback job the D3D11 path uses, BGRA8 and RGBA8. Only public D3D12 interfaces, so
+   vkd3d and vkd3d-proton should both do (only our vkd3d was run).
+2. **`D3D11On12CreateDevice` was a stub**, and the app aborts without it (`Shapr.Native.dll+0x192e2d`). New
+   `d3d11/on12.c`: an ordinary wined3d device on the same adapter (by LUID); a wrapped resource is a D3D11 texture of its
+   own, `AcquireWrappedResources` copies D3D12 -> D3D11 and `ReleaseWrappedResources` back, through the CPU, with the
+   state transitions the caller asked for. 2.6 ms for a 64x32 pair, 5.2 ms at 1280x800. Single-sampled 2D textures only;
+   `UnwrapUnderlyingResource` / `ReturnUnderlyingResource` are FIXMEs. `trace+d3dperf` times every copy.
+
+Verified: the sign-in screen (`docs/screenshots/shapr3d-26.231-d3d12-sign-in.png`) in 3-5 s in 7 of 7 starts, its
+language list opens, Log In hands out the browser URL. `probes/probe-d3d12-composition.c`: pixels through On12 both ways
+with Direct2D drawing in between, the swap chain's frames in both formats, and D3D12 frames from a dcomp visual to the
+window's pixels, with a D3D11 swap chain as the control; 0 failures. All 156 of the app's shaders
+(`Renderer/*.cso`, DXBC shader model 5.1, no DXIL) compile with our vkd3d-shader and pass `spirv-val`.
+
+(The viewport was not reachable yet when this was written; it is covered in the next entry.)
+
+Regressions, old build against new in reflinked prefixes: Calculator AE 0 (and AE 0 to the repository's baseline),
+Feedback Hub AE 0 (899 colours), PokerAlfie the same colour count, Solitaire reaches its menu on both. Media Player
+is blank with 2 fail-fasts on this machine with the *old* build too: not looked into.
+
+**A blank page that was the test's fault.** After installing the other apps into the same data directory every Shapr3D
+start showed the page background and nothing on it, and Calculator, Feedback Hub and Media Player were blank on both
+builds. `wineuwp-launch --defaults` (what `run.sh` uses) puts *every* framework beside the stage on `WINEPATH`, and
+Media Player had brought WinUI 2.4: a WinUI 2.8 app then got the 2.4 `Microsoft.UI.Xaml.dll`. Found by giving copies of
+the stage different framework sets. An installed app's `launch.env` names its own frameworks and is not affected.
+
+## 2026-12-23 (later) - Shapr3D 26.231 signed in: modelling and Visualize work on Direct3D 12; wined3d read buffers back from uncached memory
+
+Signed in through the default browser, on the experimental build and a copied prefix. Modelling in a project of its own:
+sketch with dimensions, extrude, confirm, save, reopen, thumbnail, STL import and export, live window resize
+(`docs/screenshots/shapr3d-26.231-d3d12-modelling.png`, `shapr3d-26.231-d3d12-visualize.png`).
+
+- **Visualize stopped with "Graphics Device Disconnected".** It wraps its vertex and index *buffers* for D3D11On12, and
+  `on12.c` refused everything but 2D textures. Buffers are wrapped now (upload/readback heaps, multisampled resources and
+  buffers over 4 GB are still refused with a FIXME). `probe-d3d12-composition.exe` covers three flag variants both ways.
+- **Then it orbited at 37 frames a second**, 22 ms of every frame in On12: releasing a 0.9 MB buffer took 6.3 ms, a 3.8 MB
+  texture 0.7. A staging buffer has no Vulkan buffer of its own, so `CopyResource` into it goes through a temporary one in
+  `adapter_vk_copy_bo_address`, and that was created HOST_VISIBLE only: write-combined memory, which the CPU reads at
+  ~150 MB/s. It asks for HOST_CACHED now: 0.35 ms. This is every buffer read-back through wined3d's Vulkan renderer, not
+  only On12's.
+
+| Orbiting, frames a second while the view moves | 1280x800 at 60 Hz | 3440x1400 at 175 Hz, 200,000-triangle mesh |
+| --- | --- | --- |
+| Modelling | 60 | 173-176 |
+| Visualize | 60 (was 37) | 50-57 |
+
+The Visualize limit at 3440 is On12's copies through the CPU, ~14 ms a frame: the whole mesh and the frame go both ways each
+frame. Sharing the memory between vkd3d and wined3d would remove it; not done.
+
+Also checked: a 200,000-triangle STL imports in under 6 s; the exported STL has exactly those plus the box's 12 triangles;
+nine rounds of opening and leaving the editor, five of them through Visualize, without a crash (RSS rose to 2.1 GB and came
+back to 1.5). Regressions on the final DLLs: Calculator AE 0, `kb` AE 0 0 0, Feedback Hub AE 0 against the unmodified
+build, PokerAlfie and Solitaire as before. Not checked with 26.231: drawings, dragging materials, cloud images, the 32-bit
+side, vkd3d-proton.
+
+**Links.** `register-protocols.sh STAGE_DIR` makes the desktop open an app's own scheme (`shapr3d:`) with the app, through
+`activate-uri.sh`. With it (and without `WINE_UWP_LAUNCHER=log`) Log In opens the default browser and the sign-in comes back
+by itself; no separate browser is needed.
+
+**Xvfb 26.1 is only 1280x1024 whatever `-screen` says**: its RandR reports one 1280x1024 mode on a disconnected output, so
+Wine caps every window there. `-extension RANDR` gives Wine the real size, but the pointer still stops at 1279,1023 (clicks
+beyond that land on the edge, silently). Use the keyboard there, or shrink the window with `probe-resize.exe`.
+
+## 2026-12-23 (night) - D3D11On12 shares memory on the GPU instead of copying through the CPU
+
+Visualize at 3440x1400, 175 Hz, the 200,000-triangle mesh, same build and view:
+
+| | Frames a second while orbiting | On12 per frame |
+| --- | --- | --- |
+| Copies through the CPU (`WINE_UWP_ON12_CPU_COPY=1`) | 59-61 | 13.3-13.7 ms |
+| Shared memory | 127-167 | 0.1-0.2 ms |
+
+(`docs/screenshots/shapr3d-26.231-visualize-gpu-shared.png`.) In the probe a 1280x800 round trip takes 0.36 ms, was 2.96.
+
+**How.** vkd3d and wined3d are two Vulkan devices in one process. Every wrapped resource gets a buffer in a D3D12 heap that
+both open (`CreateSharedHandle`, an opaque fd through wineserver's d3dkmt objects). Acquire copies D3D12 resource -> buffer
+on the D3D12 queue and buffer -> D3D11 resource in wined3d's command stream; release the other way. Two shared fences
+(timeline semaphores) order the queues, so nothing waits on the CPU. A buffer in between, not one shared image, because the
+two libraries lay out and transition images each in its own way. New: `wined3d/shared_vk.c`, shared heaps and fences in our
+vkd3d, `d3d11/on12.c` rewritten around it.
+
+**It falls back to the CPU** without `VK_KHR_external_memory_fd`/`_semaphore_fd`/`VK_KHR_timeline_semaphore`, with wined3d's
+GL renderer, and per resource for planar formats and R32G32B32. `trace+d3dperf` says which:
+`acquired N resources, M without the CPU, in T ms`.
+
+- **Wine 11.22's wineserver could not hand a shared semaphore to a second device.** `server/d3dkmt.c`'s mutex and sync ops
+  had no `.get_fd`, so importing one failed with `OBJECT_TYPE_MISMATCH` (`VK_ERROR_INVALID_EXTERNAL_HANDLE`), and destroying
+  one leaked its fd. Fixed there, no protocol change. **The new `wineserver` has to be built and installed with the DLLs**;
+  with the old one On12 quietly takes the CPU path.
+- **Checks that can fail.** `probe-d3d12-composition.exe` runs 100 rounds without waiting on a busy queue. Without the
+  D3D11 side's wait 91 of the 100 came out wrong, without the D3D12 queue's wait 14 checks failed; with both, 0. It passes
+  on NVIDIA and AMD (RADV), and with the GL renderer on the CPU path.
+- **The probe's "the window shows the frame" failed now and then (8 of 78 runs, both GPUs), and it was the probe.** Always the
+  first frame, on the D3D11 control: the test's `STATIC` window painted its own background over it. The probe lets the
+  window paint first now: 0 of 81.
+- vkd3d itself cannot copy more than one row of a 12-byte format (R32G32B32), on either path.
+- **GPU memory grows about 64 MB each time a project is opened and left** (1.3 -> 2.0 GB in 14 rounds), and does so on the CPU
+  path too. It is not On12's: wrapped resources go back to 7 every round. `./vramlive.py LOG` shows ~50 MB of textures (14 of
+  2 MB, 11 of 1 MB, ...) staying alive per round on the D3D11 device `windows.ui.xaml.dll` creates, the same set as at
+  start-up. Who holds them, and whether D3D11 versions of the app do the same, is open.
+
+Regressions: `kb` AE 0 0 0, Feedback Hub and PokerAlfie AE 0 against the earlier build, Solitaire reaches its menu with its
+known popup. Calculator AE 0 in 39 of 40 starts; one stayed blank with `loader_section` blocked by `msftedit.dll`'s
+`DllMain`, the start-up wait on the desktop window described in AGENTS.md.
+
+**The normal build has it since 12-23** (`~/src/wine-build`, wineserver included; `wine.inf` did not change, so no prefix
+update). A rebuild without a prefix update leaves the prefix's `system32`/`syswow64` copies of the old builtins behind: 143
+files were replaced where they were byte-identical to the previous build. On it Visualize orbits at 141-164 frames a second,
+every resource shared, and PokerAlfie is AE 0.
+
+Open: the first time Visualize opens after a start, the "Used Materials" swatch stays plain grey; leaving and opening it again
+shows it. The CPU path does the same.

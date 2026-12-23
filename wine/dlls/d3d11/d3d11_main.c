@@ -417,11 +417,36 @@ HRESULT WINAPI D3D11On12CreateDevice(IUnknown *device, UINT flags,
         ID3D11Device **d3d11_device, ID3D11DeviceContext **d3d11_immediate_context,
         D3D_FEATURE_LEVEL *obtained_feature_level)
 {
-    FIXME("device %p, flags %#x, feature_levels %p, feature_level_count %u, "
+    ID3D11Device *object = NULL;
+    struct d3d11on12 *on12;
+    IDXGIAdapter *adapter;
+    HRESULT hr;
+
+    TRACE("device %p, flags %#x, feature_levels %p, feature_level_count %u, "
             "queues %p, queue_count %u, node_mask 0x%08x, "
-            "d3d11_device %p, d3d11_immediate_context %p, obtained_feature_level %p stub!\n",
+            "d3d11_device %p, d3d11_immediate_context %p, obtained_feature_level %p.\n",
             device, flags, feature_levels, feature_level_count, queues, queue_count,
             node_mask, d3d11_device, d3d11_immediate_context, obtained_feature_level);
 
-    return E_NOTIMPL;
+    if (d3d11_device) *d3d11_device = NULL;
+    if (d3d11_immediate_context) *d3d11_immediate_context = NULL;
+    if (!device || !queues || !queue_count || !queues[0]) return E_INVALIDARG;
+    if (queue_count > 1) FIXME("Using only the first of %u queues.\n", queue_count);
+
+    if (FAILED(hr = d3d11on12_create(device, queues[0], &on12))) return hr;
+    adapter = d3d11on12_get_adapter(on12);
+    hr = d3d11_create_device(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL, flags,
+            feature_levels, feature_level_count, D3D11_SDK_VERSION, &object, obtained_feature_level,
+            d3d11_immediate_context);
+    if (adapter) IDXGIAdapter_Release(adapter);
+    if (FAILED(hr))
+    {
+        d3d11on12_destroy(on12);
+        return hr;
+    }
+    d3d11on12_attach(impl_from_ID3D11Device(object), on12);
+
+    if (d3d11_device) *d3d11_device = object;
+    else ID3D11Device_Release(object);
+    return S_OK;
 }

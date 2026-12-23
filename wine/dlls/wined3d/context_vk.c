@@ -426,6 +426,7 @@ struct wined3d_allocator_block *wined3d_context_vk_allocate_memory(struct wined3
 
     *vk_memory = wined3d_allocator_chunk_vk(block->chunk)->vk_memory;
 
+    TRACE_(d3dperf)("device %p block %p allocated, order %u, from %p.\n", device_vk, block, block->order, __builtin_return_address(0));
     wined3d_device_vk_allocator_unlock(device_vk);
     return block;
 }
@@ -436,6 +437,7 @@ void wined3d_context_vk_free_memory(struct wined3d_context_vk *context_vk, struc
 
     assert(block->chunk->allocator == &device_vk->allocator);
     wined3d_device_vk_allocator_lock(device_vk);
+    TRACE_(d3dperf)("device %p block %p freed.\n", device_vk, block);
     wined3d_allocator_block_free(block);
     wined3d_device_vk_allocator_unlock(device_vk);
 }
@@ -1970,6 +1972,9 @@ void wined3d_context_vk_cleanup(struct wined3d_context_vk *context_vk)
     wined3d_context_vk_destroy_query_pools(context_vk, &context_vk->free_pipeline_statistics_query_pools);
     wined3d_context_vk_destroy_query_pools(context_vk, &context_vk->free_stream_output_statistics_query_pools);
     wine_rb_destroy(&context_vk->bo_slab_available, wined3d_context_vk_destroy_bo_slab, context_vk);
+    free(context_vk->wait_semaphores);
+    free(context_vk->wait_stages);
+    free(context_vk->wait_values);
     free(context_vk->submitted.buffers);
     free(context_vk->completed.buffers);
     free(context_vk->retired.objects);
@@ -2104,22 +2109,47 @@ VkCommandBuffer wined3d_context_vk_get_command_buffer(struct wined3d_context_vk 
     return buffer->vk_command_buffer;
 }
 
-void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context_vk,
-        unsigned int wait_semaphore_count, const VkSemaphore *wait_semaphores, const VkPipelineStageFlags *wait_stages,
-        unsigned int signal_semaphore_count, const VkSemaphore *signal_semaphores)
+/* The next command buffer that is submitted waits for the semaphore. */
+void wined3d_context_vk_add_wait_semaphore(struct wined3d_context_vk *context_vk,
+        VkSemaphore vk_semaphore, VkPipelineStageFlags stage, uint64_t value)
 {
+    SIZE_T count = context_vk->wait_semaphore_count + 1;
+
+    if (!wined3d_array_reserve((void **)&context_vk->wait_semaphores, &context_vk->wait_semaphores_size,
+            count, sizeof(*context_vk->wait_semaphores))
+            || !wined3d_array_reserve((void **)&context_vk->wait_stages, &context_vk->wait_stages_size,
+            count, sizeof(*context_vk->wait_stages))
+            || !wined3d_array_reserve((void **)&context_vk->wait_values, &context_vk->wait_values_size,
+            count, sizeof(*context_vk->wait_values)))
+    {
+        ERR("Failed to grow wait semaphore arrays.\n");
+        return;
+    }
+
+    context_vk->wait_semaphores[context_vk->wait_semaphore_count] = vk_semaphore;
+    context_vk->wait_stages[context_vk->wait_semaphore_count] = stage;
+    context_vk->wait_values[context_vk->wait_semaphore_count] = value;
+    context_vk->wait_semaphore_count = count;
+}
+
+static void wined3d_context_vk_submit(struct wined3d_context_vk *context_vk,
+        unsigned int wait_semaphore_count, const VkSemaphore *wait_semaphores, const VkPipelineStageFlags *wait_stages,
+        unsigned int signal_semaphore_count, const VkSemaphore *signal_semaphores, const uint64_t *signal_values)
+{
+    VkTimelineSemaphoreSubmitInfo timeline_info = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
     struct wined3d_device_vk *device_vk = wined3d_device_vk(context_vk->c.device);
     VkSubmitInfo submit_info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
     const struct wined3d_vk_info *vk_info = context_vk->vk_info;
     struct wined3d_query_pool_vk *pool_vk, *pool_vk_next;
     struct wined3d_command_buffer_vk *buffer;
     struct wined3d_query_vk *query_vk;
+    unsigned int i;
     VkResult vr;
 
     TRACE("context_vk %p, wait_semaphore_count %u, wait_semaphores %p, wait_stages %p,"
-            "signal_semaphore_count %u, signal_semaphores %p.\n",
+            "signal_semaphore_count %u, signal_semaphores %p, signal_values %p.\n",
             context_vk, wait_semaphore_count, wait_semaphores, wait_stages,
-            signal_semaphore_count, signal_semaphores);
+            signal_semaphore_count, signal_semaphores, signal_values);
 
     buffer = &context_vk->current_command_buffer;
     if (!buffer->vk_command_buffer && !signal_semaphore_count
@@ -2170,20 +2200,8 @@ void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context
         VK_CALL(vkResetFences(device_vk->vk_device, 1, &buffer->vk_fence));
     }
 
-    if (wait_semaphore_count)
-    {
-        wined3d_array_reserve((void **)&context_vk->wait_semaphores, &context_vk->wait_semaphores_size,
-                context_vk->wait_semaphore_count + wait_semaphore_count, sizeof(*context_vk->wait_semaphores));
-        memcpy(context_vk->wait_semaphores + context_vk->wait_semaphore_count,
-                wait_semaphores, wait_semaphore_count * sizeof(VkSemaphore));
-
-        wined3d_array_reserve((void **)&context_vk->wait_stages, &context_vk->wait_stages_size,
-                context_vk->wait_semaphore_count + wait_semaphore_count, sizeof(*context_vk->wait_stages));
-        memcpy(context_vk->wait_stages + context_vk->wait_semaphore_count,
-                wait_stages, wait_semaphore_count * sizeof(VkPipelineStageFlags));
-
-        context_vk->wait_semaphore_count += wait_semaphore_count;
-    }
+    for (i = 0; i < wait_semaphore_count; ++i)
+        wined3d_context_vk_add_wait_semaphore(context_vk, wait_semaphores[i], wait_stages[i], 0);
 
     submit_info.waitSemaphoreCount = context_vk->wait_semaphore_count;
     submit_info.pWaitSemaphores = context_vk->wait_semaphores;
@@ -2195,6 +2213,18 @@ void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context
     }
     submit_info.signalSemaphoreCount = signal_semaphore_count;
     submit_info.pSignalSemaphores = signal_semaphores;
+
+    if (vk_info->supported[WINED3D_VK_KHR_TIMELINE_SEMAPHORE] && (context_vk->wait_semaphore_count || signal_values))
+    {
+        timeline_info.waitSemaphoreValueCount = context_vk->wait_semaphore_count;
+        timeline_info.pWaitSemaphoreValues = context_vk->wait_values;
+        if (signal_values)
+        {
+            timeline_info.signalSemaphoreValueCount = signal_semaphore_count;
+            timeline_info.pSignalSemaphoreValues = signal_values;
+        }
+        submit_info.pNext = &timeline_info;
+    }
 
     if ((vr = VK_CALL(vkQueueSubmit(device_vk->graphics_queue.vk_queue, 1, &submit_info,
             buffer->vk_command_buffer ? buffer->vk_fence : VK_NULL_HANDLE))) < 0)
@@ -2222,6 +2252,21 @@ void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context
     }
     context_vk->retired_bo_size = 0;
     wined3d_context_vk_cleanup_resources(context_vk, VK_NULL_HANDLE);
+}
+
+void wined3d_context_vk_submit_command_buffer(struct wined3d_context_vk *context_vk,
+        unsigned int wait_semaphore_count, const VkSemaphore *wait_semaphores, const VkPipelineStageFlags *wait_stages,
+        unsigned int signal_semaphore_count, const VkSemaphore *signal_semaphores)
+{
+    wined3d_context_vk_submit(context_vk, wait_semaphore_count, wait_semaphores, wait_stages,
+            signal_semaphore_count, signal_semaphores, NULL);
+}
+
+/* Submits what there is and signals a timeline semaphore when it is done. */
+void wined3d_context_vk_submit_timeline(struct wined3d_context_vk *context_vk,
+        VkSemaphore vk_semaphore, uint64_t value)
+{
+    wined3d_context_vk_submit(context_vk, 0, NULL, NULL, 1, &vk_semaphore, &value);
 }
 
 void wined3d_context_vk_wait_command_buffer(struct wined3d_context_vk *context_vk, uint64_t id)

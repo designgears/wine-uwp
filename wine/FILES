@@ -38,6 +38,7 @@ dlls/d3d11/d3d11_private.h
 dlls/d3d11/device.c
 dlls/d3d11/fence.c
 dlls/d3d11/Makefile.in
+dlls/d3d11/on12.c
 dlls/d3d11/texture.c
 dlls/d3d11/view.c
 dlls/dataexchange/classes.idl
@@ -492,6 +493,7 @@ dlls/windows.ui.popups/main.c
 dlls/windows.ui.popups/popups.rc
 dlls/windows.ui.popups/windows.ui.popups.manifest
 dlls/windows.ui.popups/windows.ui.popups.spec
+libs/dxguid/dx10guid.c
 libs/vkd3d/libs/vkd3d/command.c
 libs/vkd3d/libs/vkd3d/vkd3d_private.h
 dlls/vcruntime140_app/Makefile.in
@@ -550,3 +552,12 @@ dlls/windows.devices.enumeration/classes.idl
 dlls/windows.devices.enumeration/Makefile.in
 dlls/windows.devices.enumeration/private.h
 include/windows.devices.enumeration.idl
+dlls/wined3d/decoder.c
+dlls/wined3d/Makefile.in
+dlls/wined3d/shared_vk.c
+dlls/wined3d/wined3d.spec
+include/wine/wined3d.h
+libs/vkd3d/libs/vkd3d/device.c
+libs/vkd3d/libs/vkd3d/resource.c
+libs/vkd3d/libs/vkd3d/vulkan_procs.h
+server/d3dkmt.c

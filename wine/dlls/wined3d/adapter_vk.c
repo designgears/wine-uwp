@@ -196,6 +196,7 @@ struct wined3d_physical_device_info
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state3_features;
     VkPhysicalDeviceHostQueryResetFeatures host_query_reset_features;
     VkPhysicalDeviceShaderDrawParametersFeatures draw_parameters_features;
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline_semaphore_features;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_features;
     VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT vertex_divisor_features;
 
@@ -328,6 +329,7 @@ static void get_physical_device_info(const struct wined3d_adapter_vk *adapter_vk
     VkPhysicalDeviceShaderDrawParametersFeatures *draw_parameters_features = &info->draw_parameters_features;
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT *dynamic_state_features = &info->dynamic_state_features;
     VkPhysicalDeviceHostQueryResetFeatures *host_query_reset_features = &info->host_query_reset_features;
+    VkPhysicalDeviceTimelineSemaphoreFeatures *timeline_semaphore_features = &info->timeline_semaphore_features;
     VkPhysicalDeviceTransformFeedbackFeaturesEXT *xfb_features = &info->xfb_features;
     VkPhysicalDevice physical_device = adapter_vk->physical_device;
     const struct wined3d_vk_info *vk_info = &adapter_vk->vk_info;
@@ -352,6 +354,10 @@ static void get_physical_device_info(const struct wined3d_adapter_vk *adapter_vk
     host_query_reset_features->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES;
     if (vk_info->supported[WINED3D_VK_EXT_HOST_QUERY_RESET])
         add_structure(features2, host_query_reset_features);
+
+    timeline_semaphore_features->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
+    if (vk_info->supported[WINED3D_VK_KHR_TIMELINE_SEMAPHORE])
+        add_structure(features2, timeline_semaphore_features);
 
     dynamic_state3_features->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT;
     if (vk_info->supported[WINED3D_VK_EXT_EXTENDED_DYNAMIC_STATE3])
@@ -1176,8 +1182,9 @@ void adapter_vk_copy_bo_address(struct wined3d_context *context,
 
     if (src_bo && !(src_bo->memory_type & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
     {
+        /* The CPU reads this one: from uncached memory that takes milliseconds per megabyte. */
         if (!(wined3d_context_vk_create_bo(context_vk, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &staging_bo)))
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &staging_bo)))
         {
             ERR("Failed to create staging bo.\n");
             return;
@@ -1952,6 +1959,11 @@ static const struct wined3d_adapter_ops wined3d_adapter_vk_ops =
     .adapter_generate_mipmap = adapter_vk_generate_mipmap,
 };
 
+bool wined3d_adapter_is_vk(const struct wined3d_adapter *adapter)
+{
+    return adapter->adapter_ops == &wined3d_adapter_vk_ops;
+}
+
 static unsigned int wined3d_get_wine_vk_version(void)
 {
     const char * (CDECL *wine_get_version)(void) = (void *)GetProcAddress( GetModuleHandleW(L"ntdll.dll"),
@@ -2466,11 +2478,12 @@ static bool wined3d_adapter_vk_init_device_extensions(struct wined3d_adapter_vk 
         {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,          ~0u},
         {VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,    ~0u},
         {VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME,        ~0u},
-        /* FIXME: We don't use KHR_external_memory_win32 yet, but we do use
-         * KHR_external_memory_fd for VA support, and we need to enable the
-         * fd extension by enabling the win32 extension. */
+        /* The win32 extension is used for memory shared with D3D12. It also
+         * enables KHR_external_memory_fd, which is used for VA support. */
         {VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME,             ~0u},
         {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,       ~0u},
+        {VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,          VK_API_VERSION_1_1},
+        {VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,    ~0u},
         {VK_KHR_MAINTENANCE1_EXTENSION_NAME,                VK_API_VERSION_1_1, true},
         {VK_KHR_MAINTENANCE2_EXTENSION_NAME,                VK_API_VERSION_1_1},
         {VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME,VK_API_VERSION_1_2},
@@ -2479,6 +2492,7 @@ static bool wined3d_adapter_vk_init_device_extensions(struct wined3d_adapter_vk 
         {VK_KHR_SWAPCHAIN_EXTENSION_NAME,                   ~0u,                true},
         /* KHR_synchronization2 is required for KHR_video_queue. */
         {VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,           ~0u},
+        {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,          VK_API_VERSION_1_2},
         {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,           ~0u},
         {VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,          ~0u},
         {VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,                 ~0u},
@@ -2499,10 +2513,13 @@ static bool wined3d_adapter_vk_init_device_extensions(struct wined3d_adapter_vk 
         {VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME,        WINED3D_VK_EXT_SHADER_STENCIL_EXPORT},
         {VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,           WINED3D_VK_EXT_TRANSFORM_FEEDBACK},
         {VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME,     WINED3D_VK_EXT_VERTEX_ATTRIBUTE_DIVISOR},
+        {VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,        WINED3D_VK_KHR_EXTERNAL_MEMORY_WIN32},
+        {VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,     WINED3D_VK_KHR_EXTERNAL_SEMAPHORE_WIN32},
         {VK_KHR_MAINTENANCE2_EXTENSION_NAME,                 WINED3D_VK_KHR_MAINTENANCE2},
         {VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME, WINED3D_VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE},
         {VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME,     WINED3D_VK_KHR_SAMPLER_YCBCR_CONVERSION},
         {VK_KHR_SHADER_DRAW_PARAMETERS_EXTENSION_NAME,       WINED3D_VK_KHR_SHADER_DRAW_PARAMETERS},
+        {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME,           WINED3D_VK_KHR_TIMELINE_SEMAPHORE},
         {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,            WINED3D_VK_KHR_VIDEO_DECODE_H264},
         {VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,                  WINED3D_VK_KHR_VIDEO_QUEUE},
     };

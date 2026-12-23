@@ -140,6 +140,8 @@ enum wined3d_cs_op
     WINED3D_CS_OP_CLEAR_SYSMEM_TEXTURE,
     WINED3D_CS_OP_CLEAR_UNORDERED_ACCESS_VIEW,
     WINED3D_CS_OP_COPY_UAV_COUNTER,
+    WINED3D_CS_OP_COPY_SHARED_BUFFER,
+    WINED3D_CS_OP_SHARED_FENCE,
     WINED3D_CS_OP_GENERATE_MIPMAPS,
     WINED3D_CS_OP_DECODE,
     WINED3D_CS_OP_EXECUTE_COMMAND_LIST,
@@ -533,6 +535,24 @@ struct wined3d_cs_copy_uav_counter
     struct wined3d_unordered_access_view *view;
 };
 
+struct wined3d_cs_copy_shared_buffer
+{
+    enum wined3d_cs_op opcode;
+    struct wined3d_shared_buffer *buffer;
+    struct wined3d_resource *resource;
+    unsigned int sub_resource_idx;
+    struct wined3d_shared_buffer_layout layout;
+    bool to_shared;
+};
+
+struct wined3d_cs_shared_fence
+{
+    enum wined3d_cs_op opcode;
+    struct wined3d_shared_fence *fence;
+    UINT64 value;
+    bool signal;
+};
+
 struct wined3d_cs_generate_mipmaps
 {
     enum wined3d_cs_op opcode;
@@ -641,6 +661,8 @@ static const char *debug_cs_op(enum wined3d_cs_op op)
         WINED3D_TO_STR(WINED3D_CS_OP_CLEAR_SYSMEM_TEXTURE);
         WINED3D_TO_STR(WINED3D_CS_OP_CLEAR_UNORDERED_ACCESS_VIEW);
         WINED3D_TO_STR(WINED3D_CS_OP_COPY_UAV_COUNTER);
+        WINED3D_TO_STR(WINED3D_CS_OP_COPY_SHARED_BUFFER);
+        WINED3D_TO_STR(WINED3D_CS_OP_SHARED_FENCE);
         WINED3D_TO_STR(WINED3D_CS_OP_GENERATE_MIPMAPS);
         WINED3D_TO_STR(WINED3D_CS_OP_DECODE);
         WINED3D_TO_STR(WINED3D_CS_OP_EXECUTE_COMMAND_LIST);
@@ -3007,6 +3029,89 @@ void wined3d_device_context_emit_copy_uav_counter(struct wined3d_device_context 
     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
 }
 
+static void wined3d_cs_exec_copy_shared_buffer(struct wined3d_cs *cs, const void *data)
+{
+    const struct wined3d_cs_copy_shared_buffer *op = data;
+    struct wined3d_context *context;
+
+    context = context_acquire(cs->c.device, NULL, 0);
+    wined3d_shared_buffer_vk_copy(op->buffer, context, op->resource, op->sub_resource_idx, &op->layout, op->to_shared);
+    context_release(context);
+}
+
+/* The immediate context only: nothing keeps the shared buffer for a command list. */
+void CDECL wined3d_device_context_copy_shared_buffer(struct wined3d_device_context *context,
+        struct wined3d_shared_buffer *buffer, struct wined3d_resource *resource, unsigned int sub_resource_idx,
+        const struct wined3d_shared_buffer_layout *layout, BOOL to_shared)
+{
+    struct wined3d_cs_copy_shared_buffer *op;
+
+    TRACE("context %p, buffer %p, resource %p, sub_resource_idx %u, offset %s, row_pitch %u, slice_pitch %u, "
+            "to_shared %#x.\n", context, buffer, resource, sub_resource_idx, wine_dbgstr_longlong(layout->offset),
+            layout->row_pitch, layout->slice_pitch, to_shared);
+
+    wined3d_device_context_lock(context);
+    op = wined3d_device_context_require_space(context, sizeof(*op), WINED3D_CS_QUEUE_DEFAULT);
+    op->opcode = WINED3D_CS_OP_COPY_SHARED_BUFFER;
+    op->buffer = buffer;
+    op->resource = resource;
+    op->sub_resource_idx = sub_resource_idx;
+    op->layout = *layout;
+    op->to_shared = to_shared;
+
+    wined3d_device_context_reference_resource(context, resource);
+
+    wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+    wined3d_device_context_unlock(context);
+}
+
+static void wined3d_cs_exec_shared_fence(struct wined3d_cs *cs, const void *data)
+{
+    const struct wined3d_cs_shared_fence *op = data;
+    struct wined3d_context *context;
+
+    context = context_acquire(cs->c.device, NULL, 0);
+    if (op->signal)
+        wined3d_shared_fence_vk_signal(op->fence, context, op->value);
+    else
+        wined3d_shared_fence_vk_wait(op->fence, context, op->value);
+    context_release(context);
+}
+
+static void wined3d_device_context_emit_shared_fence(struct wined3d_device_context *context,
+        struct wined3d_shared_fence *fence, UINT64 value, bool signal)
+{
+    struct wined3d_cs_shared_fence *op;
+
+    wined3d_device_context_lock(context);
+    op = wined3d_device_context_require_space(context, sizeof(*op), WINED3D_CS_QUEUE_DEFAULT);
+    op->opcode = WINED3D_CS_OP_SHARED_FENCE;
+    op->fence = fence;
+    op->value = value;
+    op->signal = signal;
+
+    wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+    wined3d_device_context_unlock(context);
+}
+
+/* What follows on this context starts after the fence has reached the value. */
+void CDECL wined3d_device_context_wait_shared_fence(struct wined3d_device_context *context,
+        struct wined3d_shared_fence *fence, UINT64 value)
+{
+    TRACE("context %p, fence %p, value %s.\n", context, fence, wine_dbgstr_longlong(value));
+
+    wined3d_device_context_emit_shared_fence(context, fence, value, false);
+}
+
+/* The fence reaches the value after everything before this on the context. Values must rise. */
+void CDECL wined3d_device_context_signal_shared_fence(struct wined3d_device_context *context,
+        struct wined3d_shared_fence *fence, UINT64 value)
+{
+    TRACE("context %p, fence %p, value %s.\n", context, fence, wine_dbgstr_longlong(value));
+
+    wined3d_device_context_emit_shared_fence(context, fence, value, true);
+}
+
 static void wined3d_cs_exec_generate_mipmaps(struct wined3d_cs *cs, const void *data)
 {
     const struct wined3d_cs_generate_mipmaps *op = data;
@@ -3138,6 +3243,8 @@ static void (* const wined3d_cs_op_handlers[])(struct wined3d_cs *cs, const void
     /* WINED3D_CS_OP_CLEAR_SYSMEM_TEXTURE        */ wined3d_cs_exec_clear_sysmem_texture,
     /* WINED3D_CS_OP_CLEAR_UNORDERED_ACCESS_VIEW */ wined3d_cs_exec_clear_unordered_access_view,
     /* WINED3D_CS_OP_COPY_UAV_COUNTER            */ wined3d_cs_exec_copy_uav_counter,
+    /* WINED3D_CS_OP_COPY_SHARED_BUFFER          */ wined3d_cs_exec_copy_shared_buffer,
+    /* WINED3D_CS_OP_SHARED_FENCE                */ wined3d_cs_exec_shared_fence,
     /* WINED3D_CS_OP_GENERATE_MIPMAPS            */ wined3d_cs_exec_generate_mipmaps,
     /* WINED3D_CS_OP_DECODE                      */ wined3d_cs_exec_decode,
     /* WINED3D_CS_OP_EXECUTE_COMMAND_LIST        */ wined3d_cs_exec_execute_command_list,
