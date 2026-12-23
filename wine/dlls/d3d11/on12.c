@@ -19,7 +19,7 @@
  */
 
 /* On Windows this device translates D3D11 calls to the application's D3D12 device and queue. Here it is an ordinary
- * wined3d device on the same adapter, and a wrapped resource is a D3D11 texture of its own beside the D3D12 one:
+ * wined3d device on the same adapter, and a wrapped resource is a D3D11 texture or buffer of its own beside the D3D12 one:
  * AcquireWrappedResources brings the D3D12 contents over, ReleaseWrappedResources takes the D3D11 contents back,
  * on the application's queue and with the state transitions it asked for. Applications use it to let Direct2D draw
  * into D3D12 textures. Only the public D3D12 interfaces are used, so any d3d12.dll will do. */
@@ -48,8 +48,9 @@ struct on12_resource
 
     ID3D12Resource *resource;
     D3D12_RESOURCE_STATES input_state, output_state;
-    ID3D11Texture2D *staging;
+    ID3D11Resource *staging;
 
+    BOOL buffer;    /* one row of row_sizes[0] bytes, no footprint */
     unsigned int subresource_count;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT *footprints;
     UINT *row_counts;
@@ -115,7 +116,7 @@ static ULONG STDMETHODCALLTYPE on12_resource_Release(IUnknown *iface)
             if (object->readback) ID3D12Resource_Release(object->readback);
             ID3D12Resource_Release(object->resource);
         }
-        if (object->staging) ID3D11Texture2D_Release(object->staging);
+        if (object->staging) ID3D11Resource_Release(object->staging);
         ID3D12Fence_Release(object->fence);
         free(object->footprints);
         free(object->row_counts);
@@ -198,6 +199,31 @@ static void on12_barrier(struct on12_resource *object, D3D12_RESOURCE_STATES bef
     ID3D12GraphicsCommandList_ResourceBarrier(object->list, 1, &barrier);
 }
 
+/* Between the D3D12 resource and one of the buffers the CPU sees. */
+static void on12_copy(struct on12_resource *object, ID3D12Resource *buffer, BOOL to_resource)
+{
+    D3D12_TEXTURE_COPY_LOCATION texture = {0}, placed = {0};
+    unsigned int i;
+
+    if (object->buffer)
+    {
+        ID3D12GraphicsCommandList_CopyBufferRegion(object->list, to_resource ? object->resource : buffer, 0,
+                to_resource ? buffer : object->resource, 0, object->row_sizes[0]);
+        return;
+    }
+    texture.pResource = object->resource;
+    texture.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    placed.pResource = buffer;
+    placed.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    for (i = 0; i < object->subresource_count; ++i)
+    {
+        texture.SubresourceIndex = i;
+        placed.PlacedFootprint = object->footprints[i];
+        ID3D12GraphicsCommandList_CopyTextureRegion(object->list, to_resource ? &texture : &placed, 0, 0, 0,
+                to_resource ? &placed : &texture, NULL);
+    }
+}
+
 static void on12_copy_rows(BYTE *dst, UINT dst_pitch, const BYTE *src, UINT src_pitch, UINT64 size, UINT rows)
 {
     while (rows--)
@@ -212,22 +238,12 @@ static void on12_copy_rows(BYTE *dst, UINT dst_pitch, const BYTE *src, UINT src_
 static HRESULT on12_acquire(struct d3d11on12 *on12, ID3D11DeviceContext *context, ID3D11Resource *resource,
         struct on12_resource *object)
 {
-    D3D12_TEXTURE_COPY_LOCATION src = {0}, dst = {0};
     unsigned int i;
     HRESULT hr;
 
     if (FAILED(hr = on12_begin(object))) return hr;
     on12_barrier(object, object->input_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    for (i = 0; i < object->subresource_count; ++i)
-    {
-        src.pResource = object->resource;
-        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        src.SubresourceIndex = i;
-        dst.pResource = object->readback;
-        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        dst.PlacedFootprint = object->footprints[i];
-        ID3D12GraphicsCommandList_CopyTextureRegion(object->list, &dst, 0, 0, 0, &src, NULL);
-    }
+    on12_copy(object, object->readback, FALSE);
     on12_barrier(object, D3D12_RESOURCE_STATE_COPY_SOURCE, object->input_state);
     if (FAILED(hr = on12_submit(on12, object))) return hr;
     if (!on12_wait(object->fence, object->fence_value)) return DXGI_ERROR_DEVICE_HUNG;
@@ -242,39 +258,87 @@ static HRESULT on12_acquire(struct d3d11on12 *on12, ID3D11DeviceContext *context
 static HRESULT on12_release(struct d3d11on12 *on12, ID3D11DeviceContext *context, ID3D11Resource *resource,
         struct on12_resource *object)
 {
-    D3D12_TEXTURE_COPY_LOCATION src = {0}, dst = {0};
     D3D11_MAPPED_SUBRESOURCE map;
     unsigned int i;
     HRESULT hr;
 
     /* the upload buffer may still be read by the previous copy */
     if (FAILED(hr = on12_begin(object))) return hr;
-    ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)object->staging, resource);
+    ID3D11DeviceContext_CopyResource(context, object->staging, resource);
     for (i = 0; i < object->subresource_count; ++i)
     {
-        if (FAILED(hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)object->staging, i, D3D11_MAP_READ, 0, &map)))
+        if (FAILED(hr = ID3D11DeviceContext_Map(context, object->staging, i, D3D11_MAP_READ, 0, &map)))
         {
             ID3D12GraphicsCommandList_Close(object->list);
             return hr;
         }
         on12_copy_rows(object->upload_bits + object->footprints[i].Offset, object->footprints[i].Footprint.RowPitch,
                 map.pData, map.RowPitch, object->row_sizes[i], object->row_counts[i]);
-        ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)object->staging, i);
+        ID3D11DeviceContext_Unmap(context, object->staging, i);
     }
 
     on12_barrier(object, object->input_state, D3D12_RESOURCE_STATE_COPY_DEST);
-    for (i = 0; i < object->subresource_count; ++i)
-    {
-        dst.pResource = object->resource;
-        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        dst.SubresourceIndex = i;
-        src.pResource = object->upload;
-        src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        src.PlacedFootprint = object->footprints[i];
-        ID3D12GraphicsCommandList_CopyTextureRegion(object->list, &dst, 0, 0, 0, &src, NULL);
-    }
+    on12_copy(object, object->upload, TRUE);
     on12_barrier(object, D3D12_RESOURCE_STATE_COPY_DEST, object->output_state);
     return on12_submit(on12, object);
+}
+
+static HRESULT on12_create_d3d11_buffer(ID3D11Device *device, const D3D12_RESOURCE_DESC *desc,
+        const D3D11_RESOURCE_FLAGS *flags, ID3D11Resource **resource, ID3D11Resource **staging)
+{
+    D3D11_BUFFER_DESC buffer_desc = {0};
+    HRESULT hr;
+
+    buffer_desc.ByteWidth = desc->Width;
+    buffer_desc.Usage = D3D11_USAGE_DEFAULT;
+    if (flags)
+    {
+        buffer_desc.BindFlags = flags->BindFlags;
+        buffer_desc.MiscFlags = flags->MiscFlags & (D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS
+                | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS | D3D11_RESOURCE_MISC_BUFFER_STRUCTURED);
+        buffer_desc.StructureByteStride = flags->StructureByteStride;
+    }
+    if (!buffer_desc.BindFlags)
+    {
+        buffer_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (!(buffer_desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED))
+            buffer_desc.BindFlags |= D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER;
+        if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) buffer_desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+    }
+    if (FAILED(hr = ID3D11Device_CreateBuffer(device, &buffer_desc, NULL, (ID3D11Buffer **)resource))) return hr;
+    buffer_desc.Usage = D3D11_USAGE_STAGING;
+    buffer_desc.BindFlags = 0;
+    buffer_desc.MiscFlags = 0;
+    buffer_desc.StructureByteStride = 0;
+    buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return ID3D11Device_CreateBuffer(device, &buffer_desc, NULL, (ID3D11Buffer **)staging);
+}
+
+static HRESULT on12_create_d3d11_texture(ID3D11Device *device, const D3D12_RESOURCE_DESC *desc,
+        const D3D11_RESOURCE_FLAGS *flags, ID3D11Resource **resource, ID3D11Resource **staging)
+{
+    D3D11_TEXTURE2D_DESC texture_desc = {0};
+    HRESULT hr;
+
+    texture_desc.Width = desc->Width;
+    texture_desc.Height = desc->Height;
+    texture_desc.MipLevels = desc->MipLevels;
+    texture_desc.ArraySize = desc->DepthOrArraySize;
+    texture_desc.Format = desc->Format;
+    texture_desc.SampleDesc.Count = 1;
+    texture_desc.Usage = D3D11_USAGE_DEFAULT;
+    if (flags && flags->BindFlags) texture_desc.BindFlags = flags->BindFlags;
+    else
+    {
+        if (!(desc->Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) texture_desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+        if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) texture_desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+        if (desc->Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) texture_desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
+    }
+    if (FAILED(hr = ID3D11Device_CreateTexture2D(device, &texture_desc, NULL, (ID3D11Texture2D **)resource))) return hr;
+    texture_desc.Usage = D3D11_USAGE_STAGING;
+    texture_desc.BindFlags = 0;
+    texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    return ID3D11Device_CreateTexture2D(device, &texture_desc, NULL, (ID3D11Texture2D **)staging);
 }
 
 static struct d3d_device *impl_from_ID3D11On12Device2(ID3D11On12Device2 *iface)
@@ -304,8 +368,8 @@ static HRESULT STDMETHODCALLTYPE on12_device_CreateWrappedResource(ID3D11On12Dev
     struct d3d_device *device = impl_from_ID3D11On12Device2(iface);
     ID3D11Device *d3d11_device = (ID3D11Device *)&device->ID3D11Device5_iface;
     struct d3d11on12 *on12 = device->on12;
-    D3D11_TEXTURE2D_DESC texture_desc = {0};
-    ID3D11Texture2D *texture = NULL;
+    ID3D11Resource *wrapped = NULL;
+    D3D12_HEAP_PROPERTIES heap;
     struct on12_resource *object;
     ID3D12Resource *resource;
     D3D12_RESOURCE_DESC desc;
@@ -324,10 +388,13 @@ static HRESULT STDMETHODCALLTYPE on12_device_CreateWrappedResource(ID3D11On12Dev
             desc.Dimension, wine_dbgstr_longlong(desc.Width), desc.Height, desc.DepthOrArraySize, desc.MipLevels,
             debug_dxgi_format(desc.Format), desc.SampleDesc.Count, desc.Flags, flags ? flags->BindFlags : 0,
             flags ? flags->MiscFlags : 0);
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.SampleDesc.Count > 1)
+    if (FAILED(ID3D12Resource_GetHeapProperties(resource, &heap, NULL))) heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if ((desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
+            || desc.SampleDesc.Count > 1 || heap.Type == D3D12_HEAP_TYPE_UPLOAD || heap.Type == D3D12_HEAP_TYPE_READBACK
+            || (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && desc.Width > UINT_MAX))
     {
-        FIXME("Only single-sampled 2D textures can be wrapped (dimension %#x, %u samples).\n",
-                desc.Dimension, desc.SampleDesc.Count);
+        FIXME("Only buffers and single-sampled 2D textures of the GPU can be wrapped (dimension %#x, %u samples, heap %#x).\n",
+                desc.Dimension, desc.SampleDesc.Count, heap.Type);
         ID3D12Resource_Release(resource);
         return E_NOTIMPL;
     }
@@ -343,7 +410,8 @@ static HRESULT STDMETHODCALLTYPE on12_device_CreateWrappedResource(ID3D11On12Dev
     object->input_state = input_state;
     object->output_state = output_state;
     ID3D12Fence_AddRef(object->fence = on12->fence);
-    object->subresource_count = desc.MipLevels * desc.DepthOrArraySize;
+    object->buffer = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+    object->subresource_count = object->buffer ? 1 : desc.MipLevels * desc.DepthOrArraySize;
     object->footprints = calloc(object->subresource_count, sizeof(*object->footprints));
     object->row_counts = calloc(object->subresource_count, sizeof(*object->row_counts));
     object->row_sizes = calloc(object->subresource_count, sizeof(*object->row_sizes));
@@ -352,28 +420,18 @@ static HRESULT STDMETHODCALLTYPE on12_device_CreateWrappedResource(ID3D11On12Dev
         hr = E_OUTOFMEMORY;
         goto done;
     }
-    ID3D12Device_GetCopyableFootprints(on12->device, &desc, 0, object->subresource_count, 0, object->footprints,
+    if (object->buffer)
+    {
+        size = object->row_sizes[0] = desc.Width;
+        object->row_counts[0] = 1;
+        object->footprints[0].Footprint.Width = desc.Width;
+        object->footprints[0].Footprint.Height = 1;
+    }
+    else ID3D12Device_GetCopyableFootprints(on12->device, &desc, 0, object->subresource_count, 0, object->footprints,
             object->row_counts, object->row_sizes, &size);
 
-    texture_desc.Width = desc.Width;
-    texture_desc.Height = desc.Height;
-    texture_desc.MipLevels = desc.MipLevels;
-    texture_desc.ArraySize = desc.DepthOrArraySize;
-    texture_desc.Format = desc.Format;
-    texture_desc.SampleDesc.Count = 1;
-    texture_desc.Usage = D3D11_USAGE_DEFAULT;
-    if (flags && flags->BindFlags) texture_desc.BindFlags = flags->BindFlags;
-    else
-    {
-        if (!(desc.Flags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)) texture_desc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
-        if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) texture_desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-        if (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) texture_desc.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
-    }
-    if (FAILED(hr = ID3D11Device_CreateTexture2D(d3d11_device, &texture_desc, NULL, &texture))) goto done;
-    texture_desc.Usage = D3D11_USAGE_STAGING;
-    texture_desc.BindFlags = 0;
-    texture_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(hr = ID3D11Device_CreateTexture2D(d3d11_device, &texture_desc, NULL, &object->staging))
+    if (FAILED(hr = object->buffer ? on12_create_d3d11_buffer(d3d11_device, &desc, flags, &wrapped, &object->staging)
+            : on12_create_d3d11_texture(d3d11_device, &desc, flags, &wrapped, &object->staging))
             || FAILED(hr = on12_create_buffer(on12->device, D3D12_HEAP_TYPE_UPLOAD, size, &object->upload, &object->upload_bits))
             || FAILED(hr = on12_create_buffer(on12->device, D3D12_HEAP_TYPE_READBACK, size, &object->readback,
                     &object->readback_bits))
@@ -384,13 +442,13 @@ static HRESULT STDMETHODCALLTYPE on12_device_CreateWrappedResource(ID3D11On12Dev
         goto done;
     ID3D12GraphicsCommandList_Close(object->list);
 
-    if (SUCCEEDED(hr = ID3D11Texture2D_SetPrivateDataInterface(texture, &IID_on12_resource, &object->IUnknown_iface)))
-        hr = ID3D11Texture2D_QueryInterface(texture, iid, d3d11_resource);
+    if (SUCCEEDED(hr = ID3D11Resource_SetPrivateDataInterface(wrapped, &IID_on12_resource, &object->IUnknown_iface)))
+        hr = ID3D11Resource_QueryInterface(wrapped, iid, d3d11_resource);
 
 done:
     if (FAILED(hr)) WARN("Failed to wrap %p, hr %#lx.\n", d3d12_resource, hr);
     else TRACE("Wrapped %p as %p.\n", d3d12_resource, *d3d11_resource);
-    if (texture) ID3D11Texture2D_Release(texture);
+    if (wrapped) ID3D11Resource_Release(wrapped);
     IUnknown_Release(&object->IUnknown_iface);
     return hr;
 }

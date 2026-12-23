@@ -10,4 +10,4 @@ set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: $0 <uri>" >&2; exit 2; }
 inbox="$WINEPREFIX/drive_c/users/Public/wineuwp-activate.uri"
 printf '%s' "$1" > "$inbox.tmp" && mv -f "$inbox.tmp" "$inbox"
-echo "queued for the running app: $1"
+echo "queued for the running app"   # not the URI: a sign-in callback carries its code

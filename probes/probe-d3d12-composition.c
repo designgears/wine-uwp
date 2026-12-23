@@ -128,6 +128,78 @@ static UINT32 read_pixel11( ID3D11Device *device11, ID3D11DeviceContext *context
 
 static const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1}, blue[4] = {0, 0, 1, 1};
 
+static ID3D12Resource *create_buffer( D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, UINT size )
+{
+    D3D12_HEAP_PROPERTIES heap = { type };
+    D3D12_RESOURCE_DESC desc = {0};
+    ID3D12Resource *buffer = NULL;
+
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; desc.Width = size; desc.Height = 1; desc.Flags = flags;
+    desc.DepthOrArraySize = desc.MipLevels = 1; desc.SampleDesc.Count = 1; desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    hr_ok( "buffer", ID3D12Device_CreateCommittedResource( device, &heap, 0, &desc, state, NULL, &IID_ID3D12Resource, (void **)&buffer ) );
+    return buffer;
+}
+
+/* a wrapped buffer: Shapr3D's Visualize gives up on the whole device when it cannot have one */
+static void test_on12_buffer( const char *name, UINT bind, UINT misc, UINT stride )
+{
+    enum { SIZE = 4096, WORDS = SIZE / 4 };
+    D3D11_RESOURCE_FLAGS flags = { bind, misc, 0, stride };
+    ID3D12Resource *buffer, *upload, *readback;
+    ID3D11Buffer *wrapped, *staging;
+    ID3D11DeviceContext *context;
+    D3D11_MAPPED_SUBRESOURCE map;
+    D3D11_BUFFER_DESC desc;
+    ID3D11On12Device *on12;
+    ID3D11Device *device11;
+    UINT32 data[WORDS], *bits;
+    int i;
+
+    printf( "-- D3D11On12 buffer, %s\n", name );
+    if (!hr_ok( "D3D11On12CreateDevice", D3D11On12CreateDevice( (IUnknown *)device, 0, NULL, 0, (IUnknown **)&queue, 1, 0,
+            &device11, &context, NULL ))) return;
+    ID3D11Device_QueryInterface( device11, &IID_ID3D11On12Device, (void **)&on12 );
+    buffer = create_buffer( D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, SIZE );
+    upload = create_buffer( D3D12_HEAP_TYPE_UPLOAD, 0, D3D12_RESOURCE_STATE_GENERIC_READ, SIZE );
+    readback = create_buffer( D3D12_HEAP_TYPE_READBACK, 0, D3D12_RESOURCE_STATE_COPY_DEST, SIZE );
+    if (!buffer || !upload || !readback) return;
+    ID3D12Resource_Map( upload, 0, NULL, (void **)&bits );
+    for (i = 0; i < WORDS; i++) bits[i] = 0x12000000 + i;
+    ID3D12Resource_Unmap( upload, 0, NULL );
+    barrier( buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST );
+    ID3D12GraphicsCommandList_CopyBufferRegion( list, buffer, 0, upload, 0, SIZE );
+    barrier( buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS );
+    submit();
+    if (!hr_ok( "CreateWrappedResource", ID3D11On12Device_CreateWrappedResource( on12, (IUnknown *)buffer, &flags,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE, &IID_ID3D11Buffer, (void **)&wrapped ))) return;
+    ID3D11Buffer_GetDesc( wrapped, &desc );
+    check( "size", desc.ByteWidth, SIZE );
+    ID3D11On12Device_AcquireWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (!hr_ok( "staging", ID3D11Device_CreateBuffer( device11, &desc, NULL, &staging ))) return;
+    ID3D11DeviceContext_CopyResource( context, (ID3D11Resource *)staging, (ID3D11Resource *)wrapped );
+    if (!hr_ok( "Map", ID3D11DeviceContext_Map( context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &map ))) return;
+    check( "D3D11 sees the first word", ((UINT32 *)map.pData)[0], 0x12000000 );
+    check( "D3D11 sees the last word", ((UINT32 *)map.pData)[WORDS - 1], 0x12000000 + WORDS - 1 );
+    ID3D11DeviceContext_Unmap( context, (ID3D11Resource *)staging, 0 );
+
+    for (i = 0; i < WORDS; i++) data[i] = 0x34000000 + i;
+    ID3D11DeviceContext_UpdateSubresource( context, (ID3D11Resource *)wrapped, 0, NULL, data, 0, 0 );
+    ID3D11On12Device_ReleaseWrappedResources( on12, (ID3D11Resource **)&wrapped, 1 );
+    ID3D11DeviceContext_Flush( context );
+    ID3D12GraphicsCommandList_CopyBufferRegion( list, readback, 0, buffer, 0, SIZE );
+    submit();
+    ID3D12Resource_Map( readback, 0, NULL, (void **)&bits );
+    check( "D3D12 sees the first word", bits[0], 0x34000000 );
+    check( "D3D12 sees the last word", bits[WORDS - 1], 0x34000000 + WORDS - 1 );
+    ID3D12Resource_Unmap( readback, 0, NULL );
+
+    ID3D11Buffer_Release( staging ); ID3D11Buffer_Release( wrapped );
+    ID3D12Resource_Release( buffer ); ID3D12Resource_Release( upload ); ID3D12Resource_Release( readback );
+    ID3D11On12Device_Release( on12 ); ID3D11DeviceContext_Release( context );
+    check( "device references left", ID3D11Device_Release( device11 ), 0 );
+}
+
 static void test_on12( UINT width, UINT height )
 {
     D3D12_HEAP_PROPERTIES heap = { D3D12_HEAP_TYPE_DEFAULT };
@@ -378,6 +450,10 @@ int main( int argc, char **argv )
 
     test_on12( 64, 32 );
     test_on12( width, height );
+    test_on12_buffer( "vertex and index", D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER, 0, 0 );
+    test_on12_buffer( "structured, unordered access", D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+            D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16 );
+    test_on12_buffer( "no flags", 0, 0, 0 );
     test_swapchain( factory, width, height, count, DXGI_FORMAT_B8G8R8A8_UNORM );
     test_swapchain( factory, width, height, count, DXGI_FORMAT_R8G8B8A8_UNORM );
     RoInitialize( RO_INIT_SINGLETHREADED );

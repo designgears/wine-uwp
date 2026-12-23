@@ -15496,8 +15496,7 @@ with Direct2D drawing in between, the swap chain's frames in both formats, and D
 window's pixels, with a D3D11 swap chain as the control; 0 failures. All 156 of the app's shaders
 (`Renderer/*.cso`, DXBC shader model 5.1, no DXIL) compile with our vkd3d-shader and pass `spirv-val`.
 
-**Not verified: the viewport.** The sign-in screen's swap chain stays 1x1 and nothing calls Acquire/Release there, so
-modelling, frame rate and On12's cost in the app need a signed-in account (reCAPTCHA, a human).
+(The viewport was not reachable yet when this was written; it is covered in the next entry.)
 
 Regressions, old build against new in reflinked prefixes: Calculator AE 0 (and AE 0 to the repository's baseline),
 Feedback Hub AE 0 (899 colours), PokerAlfie the same colour count, Solitaire reaches its menu on both. Media Player
@@ -15508,3 +15507,40 @@ start showed the page background and nothing on it, and Calculator, Feedback Hub
 builds. `wineuwp-launch --defaults` (what `run.sh` uses) puts *every* framework beside the stage on `WINEPATH`, and
 Media Player had brought WinUI 2.4: a WinUI 2.8 app then got the 2.4 `Microsoft.UI.Xaml.dll`. Found by giving copies of
 the stage different framework sets. An installed app's `launch.env` names its own frameworks and is not affected.
+
+## 2026-12-23 (later) - Shapr3D 26.231 signed in: modelling and Visualize work on Direct3D 12; wined3d read buffers back from uncached memory
+
+Signed in through the default browser, on the experimental build and a copied prefix. Modelling in a project of its own:
+sketch with dimensions, extrude, confirm, save, reopen, thumbnail, STL import and export, live window resize
+(`docs/screenshots/shapr3d-26.231-d3d12-modelling.png`, `shapr3d-26.231-d3d12-visualize.png`).
+
+- **Visualize stopped with "Graphics Device Disconnected".** It wraps its vertex and index *buffers* for D3D11On12, and
+  `on12.c` refused everything but 2D textures. Buffers are wrapped now (upload/readback heaps, multisampled resources and
+  buffers over 4 GB are still refused with a FIXME). `probe-d3d12-composition.exe` covers three flag variants both ways.
+- **Then it orbited at 37 frames a second**, 22 ms of every frame in On12: releasing a 0.9 MB buffer took 6.3 ms, a 3.8 MB
+  texture 0.7. A staging buffer has no Vulkan buffer of its own, so `CopyResource` into it goes through a temporary one in
+  `adapter_vk_copy_bo_address`, and that was created HOST_VISIBLE only: write-combined memory, which the CPU reads at
+  ~150 MB/s. It asks for HOST_CACHED now: 0.35 ms. This is every buffer read-back through wined3d's Vulkan renderer, not
+  only On12's.
+
+| Orbiting, frames a second while the view moves | 1280x800 at 60 Hz | 3440x1400 at 175 Hz, 200,000-triangle mesh |
+| --- | --- | --- |
+| Modelling | 60 | 173-176 |
+| Visualize | 60 (was 37) | 50-57 |
+
+The Visualize limit at 3440 is On12's copies through the CPU, ~14 ms a frame: the whole mesh and the frame go both ways each
+frame. Sharing the memory between vkd3d and wined3d would remove it; not done.
+
+Also checked: a 200,000-triangle STL imports in under 6 s; the exported STL has exactly those plus the box's 12 triangles;
+nine rounds of opening and leaving the editor, five of them through Visualize, without a crash (RSS rose to 2.1 GB and came
+back to 1.5). Regressions on the final DLLs: Calculator AE 0, `kb` AE 0 0 0, Feedback Hub AE 0 against the unmodified
+build, PokerAlfie and Solitaire as before. Not checked with 26.231: drawings, dragging materials, cloud images, the 32-bit
+side, vkd3d-proton.
+
+**Links.** `register-protocols.sh STAGE_DIR` makes the desktop open an app's own scheme (`shapr3d:`) with the app, through
+`activate-uri.sh`. With it (and without `WINE_UWP_LAUNCHER=log`) Log In opens the default browser and the sign-in comes back
+by itself; no separate browser is needed.
+
+**Xvfb 26.1 is only 1280x1024 whatever `-screen` says**: its RandR reports one 1280x1024 mode on a disconnected output, so
+Wine caps every window there. `-extension RANDR` gives Wine the real size, but the pointer still stops at 1279,1023 (clicks
+beyond that land on the edge, silently). Use the keyboard there, or shrink the window with `probe-resize.exe`.
