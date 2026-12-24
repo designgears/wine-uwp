@@ -1,0 +1,7 @@
+MODULE  = windows.system.profile.systemid.dll
+IMPORTS = advapi32 combase
+
+SOURCES = \
+	classes.idl \
+	hardware.c \
+	main.c
