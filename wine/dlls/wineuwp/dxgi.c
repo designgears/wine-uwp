@@ -12,6 +12,7 @@
 #define COBJMACROS
 #include "windows.h"
 #include "dxgi1_2.h"
+#include "d3d12.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wineuwp);
@@ -147,6 +148,139 @@ static HRESULT WINAPI create_for_core_window( IDXGIFactory2 *factory, IUnknown *
     return S_OK;
 }
 
+/* A composition swap chain has no window, and DXVK only presents to one. Give it a hidden window, which goes with the
+ * swap chain: it is held by an object in the swap chain's private data, released with it. */
+struct composition_window
+{
+    IUnknown IUnknown_iface;
+    LONG ref;
+    HWND hwnd;
+};
+
+static HRESULT WINAPI composition_window_QueryInterface( IUnknown *iface, REFIID iid, void **out )
+{
+    if (IsEqualGUID( iid, &IID_IUnknown ))
+    {
+        IUnknown_AddRef( iface );
+        *out = iface;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI composition_window_AddRef( IUnknown *iface )
+{
+    return InterlockedIncrement( &CONTAINING_RECORD( iface, struct composition_window, IUnknown_iface )->ref );
+}
+
+static ULONG WINAPI composition_window_Release( IUnknown *iface )
+{
+    struct composition_window *window = CONTAINING_RECORD( iface, struct composition_window, IUnknown_iface );
+    ULONG ref = InterlockedDecrement( &window->ref );
+
+    if (!ref)
+    {
+        /* only its own thread can destroy a window; one that has no message loop leaves it until it exits */
+        if (GetWindowThreadProcessId( window->hwnd, NULL ) == GetCurrentThreadId()) DestroyWindow( window->hwnd );
+        else PostMessageW( window->hwnd, WM_CLOSE, 0, 0 );
+        free( window );
+    }
+    return ref;
+}
+
+static const IUnknownVtbl composition_window_vtbl =
+{
+    composition_window_QueryInterface,
+    composition_window_AddRef,
+    composition_window_Release,
+};
+
+/* Forza Motorsport 6: Apex times the GPU with one of these at startup, and crashes without it. What is presented is
+ * not shown: DirectComposition does not know the swap chain. */
+static HRESULT WINAPI create_for_composition( IDXGIFactory2 *factory, IUnknown *device,
+        const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain )
+{
+    static const GUID window_guid = {0x6d1c2f0e, 0x52a7, 0x4a35, {0x9b, 0x1e, 0x3f, 0x0c, 0x77, 0x54, 0xd8, 0x21}};
+    struct composition_window *window;
+    DXGI_SWAP_CHAIN_DESC1 hwnd_desc;
+    HRESULT hr;
+
+    if (swapchain) *swapchain = NULL;
+    if (!device || !desc || !swapchain || !desc->Width || !desc->Height) return DXGI_ERROR_INVALID_CALL;
+
+    if (!(window = calloc( 1, sizeof(*window) ))) return E_OUTOFMEMORY;
+    window->IUnknown_iface.lpVtbl = &composition_window_vtbl;
+    window->ref = 1;
+    if (!(window->hwnd = CreateWindowExW( WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"Static", NULL, WS_POPUP, 0, 0,
+                                          desc->Width, desc->Height, NULL, NULL, NULL, NULL )))
+    {
+        hr = HRESULT_FROM_WIN32( GetLastError() );
+        free( window );
+        return hr;
+    }
+
+    FIXME( "%ux%u, format %#x: presented to hidden window %p\n", desc->Width, desc->Height, desc->Format, window->hwnd );
+    hwnd_desc = *desc;
+    hwnd_desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;   /* the others are for composition only */
+    hr = IDXGIFactory2_CreateSwapChainForHwnd( factory, device, window->hwnd, &hwnd_desc, NULL, output, swapchain );
+    if (SUCCEEDED(hr) && FAILED(hr = IDXGISwapChain1_SetPrivateDataInterface( *swapchain, &window_guid, &window->IUnknown_iface )))
+    {
+        IDXGISwapChain1_Release( *swapchain );
+        *swapchain = NULL;
+    }
+    IUnknown_Release( &window->IUnknown_iface );
+    return hr;
+}
+
+/* Games older than tiled resources tier 4 can take it for no support at all: Forza Motorsport 6: Apex (2016) knows
+ * tiers 1 to 3 and refuses the graphics card. WINE_UWP_D3D12_MAX_TILED_TIER=3 reports the highest one they know; each
+ * tier includes the ones below. */
+static HRESULT (WINAPI *device_check_feature_support)( ID3D12Device *, D3D12_FEATURE, void *, UINT );
+static D3D12_TILED_RESOURCES_TIER max_tiled_tier;
+
+static HRESULT WINAPI capped_check_feature_support( ID3D12Device *device, D3D12_FEATURE feature, void *data, UINT size )
+{
+    HRESULT hr = device_check_feature_support( device, feature, data, size );
+    D3D12_FEATURE_DATA_D3D12_OPTIONS *options = data;
+
+    if (SUCCEEDED(hr) && feature == D3D12_FEATURE_D3D12_OPTIONS && options->TiledResourcesTier > max_tiled_tier)
+        options->TiledResourcesTier = max_tiled_tier;
+    return hr;
+}
+
+static void cap_tiled_tier(void)
+{
+    HRESULT (WINAPI *create_device)( IUnknown *, D3D_FEATURE_LEVEL, REFIID, void ** );
+    ID3D12Device *device;
+    HMODULE module, core;
+    WCHAR value[2];
+    HRESULT hr;
+
+    if (GetEnvironmentVariableW( L"WINE_UWP_D3D12_MAX_TILED_TIER", value, ARRAY_SIZE(value) ) != 1 ||
+        value[0] < '1' || value[0] > '9') return;
+    max_tiled_tier = value[0] - '0';
+
+    /* the devices share one vtable, in d3d12core; both modules stay loaded with it */
+    if (!(module = LoadLibraryW( L"d3d12.dll" )) ||
+        !(create_device = (void *)GetProcAddress( module, "D3D12CreateDevice" )))
+    {
+        ERR( "no D3D12, error %lu\n", GetLastError() );
+        return;
+    }
+    if (SUCCEEDED(hr = create_device( NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device )))
+    {
+        if (GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                                (const WCHAR *)device->lpVtbl, &core ))
+            hr = redirect_slot( core, (void **)&device->lpVtbl->CheckFeatureSupport, capped_check_feature_support,
+                                (void **)&device_check_feature_support );
+        else hr = HRESULT_FROM_WIN32( GetLastError() );
+        ID3D12Device_Release( device );
+    }
+    if (FAILED(hr)) ERR( "tiled resources tier not capped, hr %#lx\n", hr );
+    else TRACE( "tiled resources tier capped to %u\n", max_tiled_tier );
+}
+
 static INIT_ONCE prepare_once = INIT_ONCE_STATIC_INIT;
 static HRESULT prepare_result;
 
@@ -155,6 +289,7 @@ static BOOL CALLBACK prepare_dxgi( INIT_ONCE *once, void *param, void **context 
     HRESULT (WINAPI *create_factory)( REFIID, void ** );
     HMODULE module, owner;
     IDXGIFactory2 *factory;
+    HRESULT hr;
 
     if (!(module = LoadLibraryW( L"dxgi.dll" )))
     {
@@ -182,8 +317,12 @@ static BOOL CALLBACK prepare_dxgi( INIT_ONCE *once, void *param, void **context 
     if (FAILED(prepare_result = redirect_slot( module, (void **)&factory->lpVtbl->CreateSwapChainForCoreWindow,
                                                create_for_core_window, NULL )))
         goto release_factory;
+    if (FAILED(hr = redirect_slot( module, (void **)&factory->lpVtbl->CreateSwapChainForComposition,
+                                   create_for_composition, NULL )))
+        ERR( "no composition swap chains, hr %#lx\n", hr );
     IDXGIFactory2_Release( factory );
     TRACE( "CoreWindow adapter installed for native DXGI\n" );
+    cap_tiled_tier();
     return TRUE;
 
 release_factory:

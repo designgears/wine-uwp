@@ -15643,3 +15643,25 @@ page). Calculator AE 0, `kb` 0/0/0, Feedback Hub 899 and Solitaire's menu are as
 setup with and without the change, so it says nothing here. Still untested: Forza Horizon 3 (a game that asks the swap chain for
 full screen from its render thread is now refused, where DXVK used to do it if the view thread was handling messages), and Gears
 itself with the review's changes.
+
+## 2026-12-24 - Forza Motorsport 6: Apex starts and races
+
+`Microsoft.ApexPG_2.8.18.1000_x64` on an RTX 4060 Laptop (driver 620.85.02, hybrid with Intel): the first race drives at
+36 fps in a window. Four things stopped it, one after the other:
+
+- **"Unsupported graphics card" (AP204).** `TargetHardwareProfiler.dll` checks `Media/TargetHardwareProfiler.xml` and
+  writes `Temp/Turn10Temp.scratch/THPSystemRequirementReport.xml`, which names the test that failed: tiled resources tier,
+  0 with Wine's d3d12. vkd3d-proton has tier 4, which the game does not know and also reads as 0:
+  `WINE_UWP_D3D12_MAX_TILED_TIER=3` caps what `CheckFeatureSupport` reports (`dlls/wineuwp/dxgi.c`).
+- **`Windows.System.Profile.HardwareIdentification` was missing**, an unhandled C++ exception. `GetPackageSpecificToken`
+  now returns an id derived from the prefix's machine GUID and the package family, with an empty signature and
+  certificate: a server that checks them will refuse it.
+- **`CreateSwapChainForComposition` is not in DXVK**, and the profiler's benchmark uses its result unchecked. It is
+  now a swap chain on a hidden window; nothing it presents is shown.
+- **A GPU fault in that benchmark** (NVIDIA Xid 31, `FAULT_PTE ACCESS_TYPE_VIRT_WRITE`), on some starts; the main thread
+  then waits in the profiler. It depends on vkd3d-proton: 7 starts out of 7 were fine with 3.0.1 and 3 of 3 with Proton
+  11's (`b5cecb26d`), while Proton Experimental's (`91320c71a`) faulted on most and 3.2 on the one tried. The commit is
+  not known. `VKD3D_CONFIG=breadcrumbs` had looked like a cure, but the fault comes and goes without it too.
+
+Two false trails: `import -window` returns old frames of this window under Xwayland (use `spectacle -a`), and KWin drops
+XTEST keys, so test the keyboard with `keybd_event` from a program in the prefix.
