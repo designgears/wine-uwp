@@ -56,7 +56,7 @@ The runtime installs and runs any `.msix`/`.msixbundle` from the command line:
 
 ```sh
 packaging/build-dist.sh ~/wine-uwp            # Wine, the scripts and shims (needs a build; see below)
-~/wine-uwp/bin/wine-uwp harvest Windows11.iso # or fetch one: packaging/harvest/download_iso.py OUT.iso
+~/wine-uwp/bin/wine-uwp harvest --online      # downloads only the needed files, about 430 MB; or give it a Windows11.iso
 ~/wine-uwp/bin/wine-uwp new-prefix
 ~/wine-uwp/bin/wine-uwp install App.msixbundle
 ~/wine-uwp/bin/wine-uwp install-store 9PCDNBHR11MR  # or a Store app by Store id: signs in, downloads, and opens an encrypted (EAppx) package with your licence (add --allow-older to take an older version when the newest one's licence is refused)

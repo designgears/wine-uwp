@@ -2,6 +2,10 @@
 """Harvest the Windows files wine-uwp needs from a Windows 11 ISO, without root.
 
     harvest.py ISO OUTDIR [--manifest manifest.txt] [--keep-wim]
+    harvest.py --online OUTDIR [--url URL]
+
+With --online nothing is downloaded but the wanted files, out of the evaluation ISO on Microsoft's server: some 430 MB
+in place of 7 GB. An ISO that is here is read the same way, without unpacking its image first (see partial_wim.py).
 
 OUTDIR ends up shaped like uwp-bin/win11: OUTDIR/Windows/System32/..., Windows/Fonts/..., and so on. The files
 listed in the manifest (paths relative to the Windows image root) are extracted from sources/install.wim (or
@@ -21,6 +25,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import download_iso  # noqa: E402
+import partial_wim  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -71,39 +79,72 @@ def pick_image(names):
     return ""   # single-image WIM: paths start at the image root
 
 
+def select(names, prefix, wanted):
+    """The manifest's files as [(name to give it, path in the image)], and the lines the image has nothing for."""
+    by_lower = {}
+    for n in names:
+        if n.startswith(prefix):
+            by_lower.setdefault(n[len(prefix):].lower(), n)
+    found, missing = [], []
+    for w in wanted:
+        if "*" in w or w.endswith("/"):
+            pat = w.lower() + ("*" if w.endswith("/") else "")
+            hits = [n for n in by_lower if fnmatch.fnmatchcase(n, pat)]
+            # a pattern keeps the image's own casing
+            found += [(by_lower[n][len(prefix):], by_lower[n]) for n in hits]
+            if not hits:
+                missing.append((w, None))
+            continue
+        src = by_lower.get(w.lower())
+        (found if src else missing).append((w, src))
+    return found, missing
+
+
+def partial(sz, args, wanted, tmp):
+    """A WIM with the wanted files only, or None when the ISO has to be unpacked whole."""
+    out = os.path.join(tmp, "partial.wim")
+    try:
+        if args.online:
+            say("STAGE Contacting Microsoft")
+            source = partial_wim.Url(args.url, download_iso.UA)
+            say(f"SOURCE {source.url}")
+            say("STAGE Downloading the Windows files")
+        else:
+            say("STAGE Unpacking the Windows image")
+            source = partial_wim.File(args.iso)
+        partial_wim.write_partial(source, lambda names: [src for _, src in select(names, "", wanted)[0]], out, sz,
+                                  download_iso.KNOWN_INDEX, say)
+        return out
+    except partial_wim.Unsupported as e:
+        if args.online:
+            raise SystemExit(f"cannot download only the needed files ({e}); use the whole ISO (download_iso.py)")
+        say(f"unpacking the whole image: {e}")
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("iso")
+    ap.add_argument("iso", nargs="?")
     ap.add_argument("outdir")
     ap.add_argument("--manifest", default=os.path.join(HERE, "manifest.txt"))
     ap.add_argument("--keep-wim", action="store_true")
     ap.add_argument("--wim", help="an already extracted install.wim/esd (skips unpacking the ISO)")
+    ap.add_argument("--online", action="store_true", help="download the files from Microsoft, without an ISO")
+    ap.add_argument("--url", default=download_iso.URL, help="the ISO --online reads")
     args = ap.parse_args()
+    if bool(args.iso) + bool(args.wim) + args.online != 1 and not (args.iso and args.wim):
+        ap.error("give an ISO, or --online")
 
     sz = seven_zip()
     wanted = [l.strip() for l in open(args.manifest) if l.strip() and not l.startswith("#")]
     tmp = tempfile.mkdtemp(prefix="wine-uwp-harvest-", dir=os.path.dirname(os.path.abspath(args.outdir)))
     try:
-        wim = args.wim or extract_wim(sz, args.iso, tmp)
+        wim = (args.wim or (None if args.keep_wim and not args.online else partial(sz, args, wanted, tmp))
+               or extract_wim(sz, args.iso, tmp))
         say("STAGE Reading the image's file list")
         names = list_archive(sz, wim)
         prefix = pick_image(names)
-        by_lower = {}
-        for n in names:
-            if n.startswith(prefix):
-                by_lower.setdefault(n[len(prefix):].lower(), n)
-        found, missing = [], []
-        for w in wanted:
-            if "*" in w or w.endswith("/"):
-                pat = w.lower() + ("*" if w.endswith("/") else "")
-                hits = [n for n in by_lower if fnmatch.fnmatchcase(n, pat)]
-                # a pattern keeps the image's own casing
-                found += [(by_lower[n][len(prefix):], by_lower[n]) for n in hits]
-                if not hits:
-                    missing.append((w, None))
-                continue
-            src = by_lower.get(w.lower())
-            (found if src else missing).append((w, src))
+        found, missing = select(names, prefix, wanted)
         say(f"{len(found)} files in the image for {len(wanted)} manifest lines")
 
         say("STAGE Extracting files")

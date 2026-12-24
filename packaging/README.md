@@ -12,7 +12,8 @@ A product on top of this (a setup UI, an AppImage, branding) lives in its own re
 | File | What |
 | --- | --- |
 | `harvest/download_iso.py` | Microsoft's evaluation ISO, resumable, checked against the pinned SHA-256 of the tested build |
-| `harvest/harvest.py`, `harvest/manifest.txt` | extracts the listed files (and framework package directories) with 7-Zip, no root |
+| `harvest/harvest.py`, `harvest/manifest.txt` | extracts the listed files (and framework package directories) with 7-Zip, no root; `--online` downloads only those, without the ISO |
+| `harvest/partial_wim.py` | reads just the wanted files out of the ISO's `install.wim`, local or on Microsoft's server |
 | `harvest/resolve_symbols.py` | PDB publics from `msdl.microsoft.com` for the DLLs actually harvested |
 | `new-prefix.sh` | a working prefix from a harvested tree |
 | `install-app.py` | an `.msixbundle`/`.msix` into `stage/<app>`, with frameworks, `identity.env`, `launch.env`, icon, URI schemes; `--info` previews one |
@@ -29,7 +30,7 @@ All user data lives in one directory: `$WINE_UWP_DATA`, by default `$XDG_DATA_HO
 
 ```
 packaging/build-dist.sh OUT          # OUT/bin/wine-uwp, Wine, the scripts and shims
-OUT/bin/wine-uwp harvest Windows.iso # or download one: packaging/harvest/download_iso.py OUT.iso
+OUT/bin/wine-uwp harvest --online    # about 430 MB; or give it an ISO (packaging/harvest/download_iso.py OUT.iso)
 OUT/bin/wine-uwp new-prefix
 OUT/bin/wine-uwp install App.msixbundle
 OUT/bin/wine-uwp install-store 9PCDNBHR11MR  # or a Store app by Store id: signs in, downloads, and opens an encrypted (EAppx) package with your licence (add --allow-older to take an older version when the newest one's licence is refused)
