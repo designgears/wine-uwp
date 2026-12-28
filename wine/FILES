@@ -369,6 +369,12 @@ dlls/windows.system.profile.integritypolicy/Makefile.in
 dlls/windows.system.profile.integritypolicy/classes.idl
 dlls/windows.system.profile.integritypolicy/main.c
 dlls/windows.system.profile.integritypolicy/windows.system.profile.integritypolicy.spec
+dlls/windows.system.profile.systemid/Makefile.in
+dlls/windows.system.profile.systemid/classes.idl
+dlls/windows.system.profile.systemid/hardware.c
+dlls/windows.system.profile.systemid/main.c
+dlls/windows.system.profile.systemid/private.h
+dlls/windows.system.profile.systemid/windows.system.profile.systemid.spec
 programs/wineuwp-gamingservice/Makefile.in
 programs/wineuwp-gamingservice/main.c
 include/windows.system.profile.idl

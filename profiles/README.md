@@ -26,6 +26,7 @@ Everything else is an environment variable for the app; the ones profiles use:
 | Key | Effect |
 | --- | --- |
 | `WINE_UWP_DXVK_COREWINDOW=1` | Wine's adapter lets DXVK create a swap chain for the app's CoreWindow |
+| `WINE_UWP_D3D12_MAX_TILED_TIER=3` | highest D3D12 tiled resources tier reported, for games that do not know tier 4 (needs `WINE_UWP_DXVK_COREWINDOW=1`) |
 | `VKD3D_CONFIG` | vkd3d-proton's own options, e.g. `ignore_shared_fence` |
 | `WINE_UWP_XBOX_TITLE_APP`, `WINE_UWP_XBOX_TITLE_ID` | bind the app's Xbox Live tokens to this MSA client and title (`winexboxauth`); approve the client once with an interactive sign-in or `probe-xboxauth.exe clientdevice CLIENT` |
 
