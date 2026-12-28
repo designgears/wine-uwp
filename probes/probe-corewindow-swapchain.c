@@ -3,6 +3,8 @@
  * DXVK_CONFIG="dxgi.enableDummyCompositionSwapchain = True".
  * Baseline: probe.exe (stock DXVK must return E_NOTIMPL).
  * Wine adapter: WINE_UWP_DXVK_COREWINDOW=1 probe.exe --adapter [wineuwp DLL path].
+ * It also presents a composition swap chain, whose window must be hidden and go with it (no DXVK_CONFIG needed), and
+ * with WINE_UWP_D3D12_MAX_TILED_TIER=N checks the tiled resources tier the device reports.
  * HWND control: probe.exe --hwnd. Use a separate prefix and test display.
  */
 #define COBJMACROS
@@ -111,6 +113,14 @@ int main(int argc, char **argv) {
     ShowWindow(core.hwnd, SW_SHOW);
     CHECK(CreateDXGIFactory1(&IID_IDXGIFactory2,(void **)&factory));
     CHECK(D3D12CreateDevice(NULL,D3D_FEATURE_LEVEL_11_0,&IID_ID3D12Device,(void **)&device));
+    if (adapter) {
+        D3D12_FEATURE_DATA_D3D12_OPTIONS options = {0};
+        char cap[2] = "";
+        CHECK(ID3D12Device_CheckFeatureSupport(device, D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)));
+        GetEnvironmentVariableA("WINE_UWP_D3D12_MAX_TILED_TIER", cap, sizeof(cap));
+        printf("tiled resources tier %u, cap \"%s\"\n", options.TiledResourcesTier, cap);
+        if (cap[0] && options.TiledResourcesTier > cap[0] - '0') { puts("COREWINDOW_FAIL tier not capped"); goto done; }
+    }
     CHECK(ID3D12Device_CreateCommandQueue(device,&qdesc,&IID_ID3D12CommandQueue,(void **)&queue));
     desc.Width=320; desc.Height=200; desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count=1; desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -170,15 +180,20 @@ int main(int argc, char **argv) {
     CHECK(IDXGIFactory2_CreateSwapChainForComposition(factory, (IUnknown *)queue, &desc, NULL, &swap));
     {
         IDXGISwapChain3 *swap3 = NULL;
+        HWND hidden = NULL;
         UINT masks[2] = {1, 1};
         IUnknown *queues[2] = {(IUnknown *)queue, (IUnknown *)queue};
+        CHECK(present_blue(device, queue, swap));
+        CHECK(IDXGISwapChain1_GetHwnd(swap, &hidden));
+        if (!IsWindow(hidden) || IsWindowVisible(hidden)) { puts("COREWINDOW_FAIL composition window not hidden"); goto done; }
         CHECK(IDXGISwapChain1_QueryInterface(swap, &IID_IDXGISwapChain3, (void **)&swap3));
         hr = IDXGISwapChain3_ResizeBuffers1(swap3, 2, 640, 400, DXGI_FORMAT_R8G8B8A8_UNORM, desc.Flags, masks, queues);
         IDXGISwapChain3_Release(swap3);
-        if (FAILED(hr)) { printf("COREWINDOW_FAIL dummy ResizeBuffers1 hr=%08lx\n", (unsigned long)hr); goto done; }
+        if (FAILED(hr)) { printf("COREWINDOW_FAIL composition ResizeBuffers1 hr=%08lx\n", (unsigned long)hr); goto done; }
+        IDXGISwapChain1_Release(swap); swap = NULL;
+        if (IsWindow(hidden)) { puts("COREWINDOW_FAIL composition window outlived its swap chain"); goto done; }
     }
-    IDXGISwapChain1_Release(swap); swap = NULL;
-    puts("COREWINDOW_PASS CoreWindow HWND, balanced references, null validation, dummy composition ResizeBuffers1");
+    puts("COREWINDOW_PASS CoreWindow HWND, balanced references, null validation, composition present, resize and window");
     result=0;
 done:
     if(swap) IDXGISwapChain1_Release(swap);

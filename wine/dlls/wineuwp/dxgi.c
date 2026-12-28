@@ -244,7 +244,8 @@ static HRESULT WINAPI capped_check_feature_support( ID3D12Device *device, D3D12_
     HRESULT hr = device_check_feature_support( device, feature, data, size );
     D3D12_FEATURE_DATA_D3D12_OPTIONS *options = data;
 
-    if (SUCCEEDED(hr) && feature == D3D12_FEATURE_D3D12_OPTIONS && options->TiledResourcesTier > max_tiled_tier)
+    if (SUCCEEDED(hr) && feature == D3D12_FEATURE_D3D12_OPTIONS && options && size >= sizeof(*options) &&
+        options->TiledResourcesTier > max_tiled_tier)
         options->TiledResourcesTier = max_tiled_tier;
     return hr;
 }
@@ -266,6 +267,7 @@ static void cap_tiled_tier(void)
         !(create_device = (void *)GetProcAddress( module, "D3D12CreateDevice" )))
     {
         ERR( "no D3D12, error %lu\n", GetLastError() );
+        if (module) FreeLibrary( module );
         return;
     }
     if (SUCCEEDED(hr = create_device( NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&device )))
@@ -277,6 +279,7 @@ static void cap_tiled_tier(void)
         else hr = HRESULT_FROM_WIN32( GetLastError() );
         ID3D12Device_Release( device );
     }
+    else FreeLibrary( module );
     if (FAILED(hr)) ERR( "tiled resources tier not capped, hr %#lx\n", hr );
     else TRACE( "tiled resources tier capped to %u\n", max_tiled_tier );
 }
