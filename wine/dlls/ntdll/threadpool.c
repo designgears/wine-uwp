@@ -115,6 +115,7 @@ struct threadpool
     int                     num_busy_workers;
     HANDLE                  compl_port;
     TP_POOL_STACK_INFORMATION stack_info;
+    LONG                    base_priority;   /* relative to the process, as ThreadBasePriority */
 };
 
 enum threadpool_objtype
@@ -1804,6 +1805,7 @@ static NTSTATUS tp_threadpool_alloc( struct threadpool **out )
     pool->num_busy_workers        = 0;
     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+    pool->base_priority           = 0;
 
     TRACE( "allocated threadpool %p\n", pool );
 
@@ -2518,6 +2520,7 @@ static void CALLBACK threadpool_worker_proc( void *param )
     struct threadpool *pool = param;
     LARGE_INTEGER timeout;
     struct list *ptr;
+    LONG priority = 0;
 
     TRACE( "starting worker thread for pool %p\n", pool );
     set_thread_name(L"wine_threadpool_worker");
@@ -2535,6 +2538,12 @@ static void CALLBACK threadpool_worker_proc( void *param )
             list_remove( &object->pool_entry );
             if (object->num_pending_callbacks > 1)
                 tp_object_prio_queue( object );
+
+            if (priority != pool->base_priority)
+            {
+                priority = pool->base_priority;
+                NtSetInformationThread( GetCurrentThread(), ThreadBasePriority, &priority, sizeof(priority) );
+            }
 
             tp_object_execute( object, FALSE );
 
@@ -3452,6 +3461,23 @@ NTSTATUS WINAPI TpSetPoolStackInformation( TP_POOL *pool, TP_POOL_STACK_INFORMAT
 
     RtlEnterCriticalSection( &this->cs );
     this->stack_info = *stack_info;
+    RtlLeaveCriticalSection( &this->cs );
+
+    return STATUS_SUCCESS;
+}
+
+/***********************************************************************
+ *           TpSetPoolThreadBasePriority    (NTDLL.@)
+ */
+NTSTATUS WINAPI TpSetPoolThreadBasePriority( TP_POOL *pool, LONG priority )
+{
+    struct threadpool *this = impl_from_TP_POOL( pool );
+
+    TRACE( "%p %ld\n", pool, priority );
+
+    /* each worker takes it before its next callback */
+    RtlEnterCriticalSection( &this->cs );
+    this->base_priority = priority;
     RtlLeaveCriticalSection( &this->cs );
 
     return STATUS_SUCCESS;

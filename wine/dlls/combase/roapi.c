@@ -587,8 +587,9 @@ static IInspectable *find_window_view( IInspectable *real )
  * answer. Only when that takes longer than VIEW_LOOKUP_TIMEOUT_MS - a view thread that doesn't answer for that long
  * is blocked, most likely on the caller - does it get the real main view, as it did before the wrapper. Callers
  * arriving meanwhile wait for the same lookup instead of starting another, and a lookup that ends late cleans up
- * after itself. */
-#define VIEW_LOOKUP_TIMEOUT_MS 1000
+ * after itself. Voice chat in Gears of War: Ultimate Edition asks while the game is loading, gets its answer a little after
+ * one second, and crashes with the main view: the wait is long for that. */
+#define VIEW_LOOKUP_TIMEOUT_MS 15000
 
 struct view_lookup
 {

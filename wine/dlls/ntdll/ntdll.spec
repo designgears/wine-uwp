@@ -1213,6 +1213,7 @@
 @ stdcall TpSetPoolMaxThreads(ptr long)
 @ stdcall TpSetPoolMinThreads(ptr long)
 @ stdcall TpSetPoolStackInformation(ptr ptr)
+@ stdcall TpSetPoolThreadBasePriority(ptr long)
 @ stdcall TpSetTimer(ptr ptr long long)
 @ stdcall TpSetTimerEx(ptr ptr long long)
 @ stdcall TpSetWait(ptr long ptr)

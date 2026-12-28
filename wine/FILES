@@ -74,6 +74,8 @@ dlls/dxgi/swapchain.c
 dlls/edputil/edputil.spec
 dlls/edputil/main.c
 dlls/edputil/Makefile.in
+dlls/gamingtcui/gamingtcui.spec
+dlls/gamingtcui/gamingtcui_main.c
 dlls/iertutil/decoder.c
 dlls/iertutil/iertutil.spec
 dlls/iertutil/main.c
@@ -106,6 +108,7 @@ dlls/msvcrt/exit.c
 dlls/msvcrt/mbcs.c
 dlls/msvcrt/msvcrt.spec
 dlls/ncrypt/Makefile.in
+dlls/ncrypt/main.c
 dlls/ncrypt/ncrypt.spec
 dlls/ncrypt/protect.c
 dlls/ninput/main.c
@@ -423,8 +426,10 @@ dlls/windows.system.user/Makefile.in
 dlls/windows.system.user/async.c
 dlls/windows.system.user/async_private.idl
 dlls/windows.system.user/classes.idl
+dlls/windows.system.user/event_handlers.c
 dlls/windows.system.user/main.c
 dlls/windows.system.user/private.h
+dlls/windows.system.user/watcher.c
 dlls/windows.system.user/windows.system.user.spec
 include/windows.security.cryptography.certificates.idl
 dlls/windows.security.cryptography.certificates/Makefile.in
