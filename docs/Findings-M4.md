@@ -15644,6 +15644,18 @@ setup with and without the change, so it says nothing here. Still untested: Forz
 full screen from its render thread is now refused, where DXVK used to do it if the view thread was handling messages), and Gears
 itself with the review's changes.
 
+## 2026-12-24 - The Windows files without the 7 GB ISO
+
+The setup needed the ISO (7.1 GB) and its unpacked `install.wim` (6.2 GB) on disk, for 1 GB of files. The evaluation
+ISO's WIM is not solid (each file is compressed on its own), the ISO stores it contiguously and Microsoft's server
+answers range requests, so `harvest.py --online` reads the index, then only the wanted files: 429 MB in 27 s, 1.4 GB of
+disk at most during the step, and the same 2664 files byte for byte as the whole ISO gives. A prefix made from them
+starts Microsoft Mahjong. A local ISO goes the same way (5 s, no unpacked WIM); one with an `install.esd` or several
+images still takes the old path.
+
+The SHA-256 of the whole ISO cannot be checked this way. The index is compared with a known one instead, and 7-Zip checks
+each file against the SHA-1 the index has for it.
+
 ## 2026-12-24 - Forza Motorsport 6: Apex starts and races
 
 `Microsoft.ApexPG_2.8.18.1000_x64` on an RTX 4060 Laptop (driver 620.85.02, hybrid with Intel): the first race drives at

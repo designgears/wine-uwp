@@ -23,6 +23,11 @@ KNOWN = {
     7092807680: ("a61adeab895ef5a4db436e0a7011c92a2ff17bb0357f58b13bbc4062e535e7b9",
                  "Windows 11 Enterprise evaluation 25H2, build 26200.6584, en-US"),
 }
+# the same images, by the SHA-256 of their file table and directory tree (partial_wim.py)
+KNOWN_INDEX = {
+    "1f9afe5ef0161b3664f91634f5e3fe2ed5574932f0aa5138f853713f07b71839":
+        "Windows 11 Enterprise evaluation 25H2, build 26200.6584, en-US",
+}
 UA = "wine-uwp-setup (+https://www.microsoft.com/evalcenter)"
 
 
