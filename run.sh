@@ -30,6 +30,9 @@ S=${UWP_BIN}/stage/${UWP_STAGE:-calculator}
 # Windows files the frameworks come from.
 export WINE_UWP_GAMES_DATA=${WINE_UWP_GAMES_DATA:-${UWP_BIN}/xbox-games}
 export WINE_UWP_WINDOWS_TREE=${WINE_UWP_WINDOWS_TREE:-${WIN11:-${UWP_BIN}/win11}}
+# Keep all of NVIDIA's shader cache (see launch-defaults.env). The driver reads this from the Unix environment, and
+# launch-defaults.env only sets the Windows one, so it has to be set here too.
+export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=${__GL_SHADER_DISK_CACHE_SKIP_CLEANUP:-1}
 
 launch=(wineuwp-launch --stage "$S" --defaults "$WINE_UWP_ROOT/launch-defaults.env" --graphics x11)
 exe=${1:-${UWP_EXE:-}}; shift || true
