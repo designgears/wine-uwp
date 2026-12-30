@@ -15692,7 +15692,9 @@ needed, in the order it stopped:
 - **More than 200 threads.** `User.CreateWatcher` failed, and Microsoft.Xbox.GameChat tried again every frame, each time
   with new threads. There is a watcher now: it reports the one user, then that the enumeration is complete.
 - **Crash in Microsoft.Xbox.ChatAudio.dll while loading.** It asks for the current view from another thread, and the view
-  thread answers after a little more than the one second `combase` waited, so it got the real main view. The wait is 15 s.
+  thread answers after a little more than the one second `combase` waited, so it got the real main view. The profile sets
+  `WINE_UWP_VIEW_LOOKUP_MS=15000`. The default stays 1 s: Phantom Dust deadlocks in this lookup at every start and goes
+  on only when it times out. Gears of War 4 faults in the same place (2026-12-23), so its profile sets it too.
 - **The campaign paused itself, and "Resume" did nothing.** The game pauses while its window is not the active one, and it
   only knows that from `CoreWindow.Activated`. The CoreWindow becomes active when it is created, before the game
   subscribes, so the event never came. `wineuwp` now activates the window again when it first reports it visible, as the
