@@ -27,6 +27,7 @@ closed-source Store apps install and run, with no source and no symbols for any 
 | Feedback Hub | Works, interactive |
 | Camera | Starts, then shows its own error page |
 | Halo Infinite (GDK, via the Xbox app) | Installs from the Xbox app; campaign and online multiplayer play, with EasyAntiCheat |
+| Gears of War: Ultimate Edition | Campaign starts and plays: menus, first level, moving, aiming, shooting, saves, full screen (its Video option), at 1920x1080 High. Its online services do not connect: no multiplayer |
 
 <p align="center">
   <img src="docs/screenshots/solitaire-unpatched-menu-game.png" alt="Solitaire: menu and a game of Klondike" width="820">

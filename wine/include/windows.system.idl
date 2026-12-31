@@ -47,6 +47,7 @@ namespace Windows.System
     typedef enum UserAgeConsentGroup UserAgeConsentGroup;
     typedef enum UserAgeConsentResult UserAgeConsentResult;
     typedef enum UserType UserType;
+    typedef enum UserWatcherStatus UserWatcherStatus;
     typedef enum VirtualKey VirtualKey;
     typedef enum VirtualKeyModifiers VirtualKeyModifiers;
 
@@ -68,7 +69,7 @@ namespace Windows.System
     interface IUserPickerStatics;
     interface IUserStatics;
     interface IUserStatics2;
-    /* UserWatcher's default interface, not defined here yet: returning it is the same ABI as returning the runtimeclass */
+    interface IUserAuthenticationStatusChangingEventArgs;
     interface IUserWatcher;
     interface IUserChangedEventArgs;
     interface IUserChangedEventArgs2;
@@ -82,8 +83,10 @@ namespace Windows.System
     runtimeclass MemoryManager;
     runtimeclass ProcessMemoryReport;
     runtimeclass User;
+    runtimeclass UserAuthenticationStatusChangingEventArgs;
     runtimeclass UserChangedEventArgs;
     runtimeclass UserPicker;
+    runtimeclass UserWatcher;
 
     declare
     {
@@ -95,6 +98,9 @@ namespace Windows.System
         interface Windows.Foundation.TypedEventHandler<Windows.System.DispatcherQueue *, IInspectable *>;
         interface Windows.Foundation.TypedEventHandler<Windows.System.DispatcherQueue *, Windows.System.DispatcherQueueShutdownStartingEventArgs *>;
         interface Windows.Foundation.TypedEventHandler<Windows.System.DispatcherQueueTimer *, IInspectable *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserAuthenticationStatusChangingEventArgs *>;
+        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *>;
         interface Windows.Foundation.Collections.IIterable<Windows.System.User *>;
         interface Windows.Foundation.Collections.IIterator<Windows.System.User *>;
         interface Windows.Foundation.Collections.IVectorView<Windows.System.User *>;
@@ -571,6 +577,74 @@ namespace Windows.System
         [contract(Windows.Foundation.UniversalApiContract, 14.0)] interface Windows.System.IUser2;
     }
 
+    [contract(Windows.Foundation.UniversalApiContract, 1.0)]
+    enum UserWatcherStatus
+    {
+        Created = 0,
+        Started = 1,
+        EnumerationCompleted = 2,
+        Stopping = 3,
+        Stopped = 4,
+        Aborted = 5,
+    };
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.System.UserAuthenticationStatusChangingEventArgs),
+        uuid(8c030f28-a711-4c1e-ab48-04179c15938f)
+    ]
+    interface IUserAuthenticationStatusChangingEventArgs : IInspectable
+    {
+        HRESULT GetDeferral([out, retval] IInspectable **result); /* UserAuthenticationStatusChangeDeferral */
+        [propget] HRESULT User([out, retval] Windows.System.User **value);
+        [propget] HRESULT NewStatus([out, retval] Windows.System.UserAuthenticationStatus *value);
+        [propget] HRESULT CurrentStatus([out, retval] Windows.System.UserAuthenticationStatus *value);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        exclusiveto(Windows.System.UserWatcher),
+        uuid(155eb23b-242a-45e0-a2e9-3171fc6a7fbb)
+    ]
+    interface IUserWatcher : IInspectable
+    {
+        [propget] HRESULT Status([out, retval] Windows.System.UserWatcherStatus *value);
+        HRESULT Start();
+        HRESULT Stop();
+        [eventadd] HRESULT Added([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Added([in] EventRegistrationToken token);
+        [eventadd] HRESULT Removed([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Removed([in] EventRegistrationToken token);
+        [eventadd] HRESULT Updated([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Updated([in] EventRegistrationToken token);
+        [eventadd] HRESULT AuthenticationStatusChanged([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT AuthenticationStatusChanged([in] EventRegistrationToken token);
+        [eventadd] HRESULT AuthenticationStatusChanging([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserAuthenticationStatusChangingEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT AuthenticationStatusChanging([in] EventRegistrationToken token);
+        [eventadd] HRESULT EnumerationCompleted([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT EnumerationCompleted([in] EventRegistrationToken token);
+        [eventadd] HRESULT Stopped([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
+        [eventremove] HRESULT Stopped([in] EventRegistrationToken token);
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass UserAuthenticationStatusChangingEventArgs
+    {
+        [default] interface Windows.System.IUserAuthenticationStatusChangingEventArgs;
+    }
+
+    [
+        contract(Windows.Foundation.UniversalApiContract, 1.0),
+        marshaling_behavior(agile)
+    ]
+    runtimeclass UserWatcher
+    {
+        [default] interface Windows.System.IUserWatcher;
+    }
+
     [
         contract(Windows.Foundation.UniversalApiContract, 1.0),
         marshaling_behavior(agile)
@@ -732,7 +806,7 @@ namespace Windows.System
     ]
     interface IUserStatics : IInspectable
     {
-        HRESULT CreateWatcher([out, retval] Windows.System.IUserWatcher **result);
+        HRESULT CreateWatcher([out, retval] Windows.System.UserWatcher **result);
         [overload("FindAllAsync")] HRESULT FindAllAsync(
                 [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *> **operation);
         [overload("FindAllAsync")] HRESULT FindAllAsyncByType([in] Windows.System.UserType type,

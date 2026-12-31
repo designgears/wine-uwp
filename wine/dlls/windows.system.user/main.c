@@ -470,12 +470,11 @@ static const struct IActivationFactoryVtbl user_activation_vtbl =
     not_activatable,
 };
 
-static HRESULT WINAPI user_statics_CreateWatcher( IUserStatics *iface, __x_ABI_CWindows_CSystem_CIUserWatcher **result )
+static HRESULT WINAPI user_statics_CreateWatcher( IUserStatics *iface, IUserWatcher **result )
 {
-    FIXME( "iface %p, result %p: no watcher, the one user never changes.\n", iface, result );
+    TRACE( "iface %p, result %p.\n", iface, result );
     if (!result) return E_POINTER;
-    *result = NULL;
-    return E_NOTIMPL;
+    return user_watcher_create( &user.IUser_iface, result );
 }
 
 static HRESULT find_all( IUnknown *invoker, IAsyncOperation_IVectorView_User **operation )

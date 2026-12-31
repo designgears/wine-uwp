@@ -2800,10 +2800,28 @@ static NTSTATUS export_dh_key( const struct key *key, UCHAR *output, ULONG outpu
     return STATUS_SUCCESS;
 }
 
+/* the public blob of the key's own algorithm, for BCRYPT_PUBLIC_KEY_BLOB */
+static const WCHAR *public_blob_type( const struct key *key )
+{
+    switch (key->alg_id)
+    {
+    case ALG_ID_RSA:
+    case ALG_ID_RSA_SIGN:
+        return BCRYPT_RSAPUBLIC_BLOB;
+    case ALG_ID_DSA:
+        return BCRYPT_DSA_PUBLIC_BLOB;
+    case ALG_ID_DH:
+        return BCRYPT_DH_PUBLIC_BLOB;
+    default:
+        return BCRYPT_ECCPUBLIC_BLOB;
+    }
+}
+
 static NTSTATUS export_asymmetric_key( const struct key *key, const WCHAR *type, UCHAR *output, ULONG output_len,
                                        ULONG *ret_len )
 {
     if (!(key->flags & KEY_FLAG_FINALIZED)) return STATUS_INVALID_HANDLE;
+    if (!wcscmp( type, BCRYPT_PUBLIC_KEY_BLOB )) type = public_blob_type( key );
 
     if (!wcscmp( type, BCRYPT_ECCPRIVATE_BLOB ))
     {
@@ -3523,7 +3541,7 @@ static NTSTATUS import_key_pair( const struct algorithm *alg, const WCHAR *type,
     {
         status = import_rsa_key( alg->id, input, input_len, &key );
     }
-    else if (!wcscmp( type, LEGACY_RSAPRIVATE_BLOB ))
+    else if (!wcscmp( type, LEGACY_RSAPUBLIC_BLOB ) || !wcscmp( type, LEGACY_RSAPRIVATE_BLOB ))
     {
         status = import_legacy_rsa_key( alg->id, input, input_len, &key );
     }

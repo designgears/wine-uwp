@@ -15677,3 +15677,27 @@ each file against the SHA-1 the index has for it.
 
 Two false trails: `import -window` returns old frames of this window under Xwayland (use `spectacle -a`), and KWin drops
 XTEST keys, so test the keyboard with `keybd_event` from a program in the prefix.
+
+## Gears of War: Ultimate Edition (2026-12-28)
+
+Unreal Engine 3 on Direct3D 12, with DXVK's dxgi and vkd3d-proton (`profiles/Microsoft.DeltaPC_8wekyb3d8bbwe.env`). What it
+needed, in the order it stopped:
+
+- **Crash at start in Microsoft's threadpoolwinrt.dll.** ntdll had no `TpSetPoolThreadBasePriority`. The pool keeps the
+  priority and each worker takes it before its next callback.
+- **RSA keys.** The game imports an old CryptoAPI public key blob through `NCryptImportKey` (`PUBLICKEYBLOB`) and exports
+  `BCRYPT_PUBLIC_KEY_BLOB`, the generic name for the blob of the key's own algorithm. Neither was handled.
+- **Crash in gamingtcui.** `CheckGamingPrivilegeSilently` was a stub entry, which ends the process when called. It now
+  answers that nothing is granted.
+- **More than 200 threads.** `User.CreateWatcher` failed, and Microsoft.Xbox.GameChat tried again every frame, each time
+  with new threads. There is a watcher now: it reports the one user, then that the enumeration is complete.
+- **Crash in Microsoft.Xbox.ChatAudio.dll while loading.** It asks for the current view from another thread, and the view
+  thread answers after a little more than the one second `combase` waited, so it got the real main view. The profile sets
+  `WINE_UWP_VIEW_LOOKUP_MS=15000`. The default stays 1 s: Phantom Dust deadlocks in this lookup at every start and goes
+  on only when it times out. Gears of War 4 faults in the same place (2026-12-23), so its profile sets it too.
+- **The campaign paused itself, and "Resume" did nothing.** The game pauses while its window is not the active one, and it
+  only knows that from `CoreWindow.Activated`. The CoreWindow becomes active when it is created, before the game
+  subscribes, so the event never came. `wineuwp` now activates the window again when it first reports it visible, as the
+  shell does; sent any earlier, the game ignores it.
+
+**Open.** The game's online services do not connect: no multiplayer.

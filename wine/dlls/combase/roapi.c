@@ -584,11 +584,24 @@ static IInspectable *find_window_view( IInspectable *real )
  * lock held that its own view thread waits on, so looking in the caller deadlocked at start-up (black screen, audio
  * playing); it only reads MainView.CoreWindow there and copes with NULL. The caller can't know which locks it holds,
  * so an MTA caller makes none of those calls itself: they run on a helper MTA thread, and the caller waits for the
- * answer. Only when that takes longer than VIEW_LOOKUP_TIMEOUT_MS - a view thread that doesn't answer for that long
+ * answer. Only when that takes longer than view_lookup_timeout() - a view thread that doesn't answer for that long
  * is blocked, most likely on the caller - does it get the real main view, as it did before the wrapper. Callers
  * arriving meanwhile wait for the same lookup instead of starting another, and a lookup that ends late cleans up
- * after itself. */
+ * after itself.
+ *
+ * The default is short because a title that does deadlock (Phantom Dust, at every start) stands still for all of it.
+ * Others need longer: voice chat in Gears of War: Ultimate Edition asks while the game is loading, gets its answer a
+ * little after one second, and crashes with the main view. Their profiles set WINE_UWP_VIEW_LOOKUP_MS. */
 #define VIEW_LOOKUP_TIMEOUT_MS 1000
+
+static DWORD view_lookup_timeout(void)
+{
+    WCHAR value[16];
+    DWORD len = GetEnvironmentVariableW( L"WINE_UWP_VIEW_LOOKUP_MS", value, ARRAY_SIZE(value) ), ms;
+
+    if (!len || len >= ARRAY_SIZE(value) || !(ms = wcstoul( value, NULL, 10 )) || ms == INFINITE) return VIEW_LOOKUP_TIMEOUT_MS;
+    return ms;
+}
 
 struct view_lookup
 {
@@ -631,6 +644,7 @@ static DWORD WINAPI view_lookup_thread( void *arg )
 /* The view with the window, looked for on another MTA thread; NULL if there is none or no answer in time. */
 static IInspectable *find_window_view_mta( IInspectable *real, IInspectable *main )
 {
+    DWORD timeout = view_lookup_timeout();
     struct view_lookup *lookup;
     IInspectable *view = NULL;
 
@@ -659,11 +673,11 @@ static IInspectable *find_window_view_mta( IInspectable *real, IInspectable *mai
     ReleaseSRWLockExclusive( &view_lookup_lock );
     if (!lookup) return NULL;
 
-    if (!WaitForSingleObject( lookup->done, VIEW_LOOKUP_TIMEOUT_MS ))
+    if (!WaitForSingleObject( lookup->done, timeout ))
     {
         if ((view = lookup->result)) IInspectable_AddRef( view );
     }
-    else WARN( "no answer from the views' threads in %u ms; answering the main view\n", VIEW_LOOKUP_TIMEOUT_MS );
+    else WARN( "no answer from the views' threads in %lu ms; answering the main view\n", timeout );
     view_lookup_release( lookup );
     return view;
 }

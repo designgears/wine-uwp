@@ -40,10 +40,17 @@
 #define WIDL_using_Windows_System
 #include "windows.system.h"
 
+#include "wine/list.h"
+
 #include "async_private.h"
 
 extern HRESULT async_operation_inspectable_create( const GUID *iid, IUnknown *invoker, IUnknown *param, async_operation_callback callback,
                                                    IAsyncOperation_IInspectable **out );
+extern HRESULT typed_event_handlers_append( struct list *list, ITypedEventHandler_IInspectable_IInspectable *handler, EventRegistrationToken *token );
+extern HRESULT typed_event_handlers_remove( struct list *list, EventRegistrationToken *token );
+extern HRESULT typed_event_handlers_notify( struct list *list, IInspectable *sender, IInspectable *args );
+extern HRESULT typed_event_handlers_clear( struct list *list );
+extern HRESULT user_watcher_create( IUser *user, IUserWatcher **out );
 extern HRESULT async_action_create( IUnknown *invoker, async_operation_callback callback, IAsyncAction **out );
 
 #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \

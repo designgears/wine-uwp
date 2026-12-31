@@ -1321,10 +1321,20 @@ static LRESULT CALLBACK core_window_subclass_proc( HWND hwnd, UINT msg, WPARAM w
     }
     if (msg == WM_WINE_UWP_VISIBLE)
     {
+        BOOL first = !core_window_visible;
+        LRESULT ret;
+
         TRACE( "visibility %s\n", core_window_visible ? "pulse" : "on" );
         if (core_window_visible) CallWindowProcW( core_window_proc_orig, hwnd, 0x270, 0, 0 );
         core_window_visible = TRUE;
-        return CallWindowProcW( core_window_proc_orig, hwnd, 0x270, 0, 1 );
+        ret = CallWindowProcW( core_window_proc_orig, hwnd, 0x270, 0, 1 );
+
+        /* The shell also activates the window now. Here it became the active one when it was created, before the app
+         * subscribed to CoreWindow.Activated, so tell it again. Gears of War: Ultimate Edition otherwise takes itself
+         * for a window in the background, and pauses its campaign for good as soon as a level starts. */
+        if (first && GetForegroundWindow() == hwnd)
+            CallWindowProcW( core_window_proc_orig, hwnd, WM_ACTIVATE, WA_ACTIVE, 0 );
+        return ret;
     }
     if (msg == WM_PAINT)
     {
